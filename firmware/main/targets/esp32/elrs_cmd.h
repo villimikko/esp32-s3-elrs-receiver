@@ -490,8 +490,10 @@ static int8_t *dual_hi; static unsigned dual_split = 16380;
 static QueueHandle_t dual_jobs, dual_free;
 static float dual_offs[16]; static int dual_nch;
 
-#define R250_AIM_US 216.6f   /* capture start after SFD start: 2.25 SFD + 0.5 symbol (78.77 us) */
-#define R250_TFIX   (-64 + (j.locked ? (int)(clean_early*SPS) : 0))   /* TXEARLY applies to locked captures only */    /* expected first fixed upchirp index at that aim (1.625 MS/s) */
+#include "rates.h"
+#define P ((float)rp->us)
+#define R250_AIM_US (rp->aim)   /* capture start after SFD start: 2.25 SFD + 0.5 symbol (78.77 us) */
+#define R250_TFIX   (rp->tfix + (j.locked ? (int)(clean_early*SPS) : 0))   /* TXEARLY applies to locked captures only */    /* expected first fixed upchirp index at that aim (1.625 MS/s) */
 #define R250_WIN_NARROW 24   /* +-15 us first-pass timing window */
 #define ELRS_RING_LEAD_US 150 /* ring capture starts this long before the predicted SFD */
 #ifndef ELRS_PLAN_MARGIN_US
@@ -515,7 +517,7 @@ static void dual_worker(void *arg) {
     (void)arg;
     elrs_lora_cfg_t cfg = {5, 6, 8, false, 0, 0, false};
     if (dual.r250) { cfg.sf = 6; cfg.cr = 8; }
-    const float SPS = 1.625f, P = dual.r250 ? 4000.0f : 2000.0f;
+    const float SPS = 1.625f;
     const int target = (int)(100 * SPS);
     elrs_job_t j;
     for (;;) {
@@ -525,6 +527,7 @@ static void dual_worker(void *arg) {
         if (xQueueReceive(dual_jobs, &j, 0) != pdTRUE) continue;
         if (j.buf < 0) break;
         int64_t tb = esp_timer_get_time();
+        if (dual.r250) { cfg.sf = rp->sf; cfg.cr = rp->cr; }
         const int8_t *iq = j.raw ? j.raw : dual_buf[j.buf];
         elrs_lora_decode_t d[1];
         bool got = false, sfd_only_hit = false; float obs_off = 0;
@@ -596,11 +599,11 @@ static void dual_worker(void *arg) {
 #ifdef ELRS_Q16CH_ADDR
                     nd = j.split ? elrs_lora_decode_timed_q16(qch, nyc, j.off, &cfg, tfix, 72, d)
 #else
-                    nd = j.split ? elrs_lora_decode_timed_ch(chwork, nyc, j.off, &cfg, R250_TFIX, 72, d)
+                    nd = j.split ? elrs_lora_decode_timed_ch(chwork, nyc, j.off, &cfg, R250_TFIX, rp->wide, d)
 #endif
-                                 : elrs_lora_retime(j.off, &cfg, R250_TFIX, 72, d);
+                                 : elrs_lora_retime(j.off, &cfg, R250_TFIX, rp->wide, d);
 #else
-                    nd = elrs_lora_retime(j.off, &cfg, R250_TFIX, 72, d);
+                    nd = elrs_lora_retime(j.off, &cfg, R250_TFIX, rp->wide, d);
 #endif
                     dual.retimes++;
                 }
@@ -613,7 +616,7 @@ static void dual_worker(void *arg) {
                     if (pwr[c] < 4 * noise) continue;
                     if ((c > 0 && pwr[c - 1] > pwr[c]) || (c + 1 < dual_nch && pwr[c + 1] > pwr[c])) continue;
                     if (dual.phase) {
-                        int nd = elrs_lora_decode_timed(iq, j.ncap, dual_offs[c], &cfg, R250_TFIX, 72, d, NULL);
+                        int nd = elrs_lora_decode_timed(iq, j.ncap, dual_offs[c], &cfg, R250_TFIX, rp->wide, d, NULL);
                         got = nd == 1 && d[0].have_payload;
                         clean_aq[2]++; if (nd == 1) clean_aq[3]++; if (got) clean_aq[4]++;
                     } else {
@@ -911,9 +914,10 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
     vTaskPrioritySet(NULL, 4);
     xTaskCreatePinnedToCore(dual_worker, "elrs_dec", 6144, NULL, 3, &worker, 0);
 #endif
-    const float SPS = 1.625f, P = dual.r250 ? 4000.0f : 2000.0f;
+    const float SPS = 1.625f;
     const int target = (int)(100 * SPS);
-    const unsigned NLOCK = dual.r250 ? 16380 : 13600;
+    int64_t rate_t = esp_timer_get_time();
+#define NLOCK ((unsigned)rp->ncap)
     dual.start = esp_timer_get_time();
     uint64_t w_wait = 0, w_acq = 0; unsigned caps = 0;
     int32_t last_slot = -1000000;
@@ -927,6 +931,23 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
         int64_t tw0 = esp_timer_get_time();
         if (combo.active && ELRS_SERIAL_PENDING()) clean_poll();
         if (combo.active && tw0 >= combo.deadline) break;
+        if (combo.active) {
+            static unsigned seen;               // packets decoded while searching: this is the right rate, stay
+            if (dual.locked || dual.acq_pkts != seen) {
+                rate_t = tw0; seen = dual.acq_pkts;
+                if (dual.locked && combo.rx.match_count && rp != rate_last) rate_store();
+            }
+            else if (tw0 - rate_t > (rp == rate_last ? 25000000 : 12000000)) {      // finding a link can take 20 s; longest at the last good rate       // nothing found at this rate: try the next one
+                int tk[2]; for (int q = 0; q < nbuf; q++) xQueueReceive(dual_free, &tk[q], portMAX_DELAY);
+                rp = rp == elrs_rates + sizeof elrs_rates / sizeof *elrs_rates - 1 ? elrs_rates : rp + 1;
+                portENTER_CRITICAL(&dual.mux);
+                combo.rx = (history_t){0}; dual.phase = dual.locked = false; dual.nonce_stage = 0; dual.fail_run = 0;
+                portEXIT_CRITICAL(&dual.mux);
+                prep_chirps();
+                for (int q = 0; q < nbuf; q++) xQueueSend(dual_free, &tk[q], 0);
+                last_slot = -1000000; clean_last_whole = 0; rate_t = tw0;
+            }
+        }
         if (autorun) {
             if (ELRS_SERIAL_PENDING()) { ELRS_REPLY("AUTO stopped: serial input\n"); break; }
             if (!dual.lock_t && tw0 - dual.start > ELRS_AUTO_SETUP_US) {
@@ -994,7 +1015,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                 /* retuning takes 0.7 ms on average, up to 2.7: only when the channel changes (every 4th slot) */
                 clean_fs4_now = clean_fs4;
                 if (clean_fs4_now) tune -= 2;
-                if (tune != elrs_tuned_mhz || !rx_ready || !clean_tune_once) { set_rf_freq_offset(0, tune, clean_fs4_now ? 400 : s3_fofs); elrs_tuned_mhz = tune; }
+                if (tune != elrs_tuned_mhz || !rx_ready || !clean_tune_once) { if (clean_fs4_now) s3_rx_tune(tune, 400); else set_rf_freq_offset(0, tune, s3_fofs); elrs_tuned_mhz = tune; }
                 clean_t_tune = esp_timer_get_time();
                 off = 2.4e6f;
 #endif
@@ -1040,7 +1061,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
         int64_t t0 = esp_timer_get_time();
         w_wait += t0 - tw0;
         j.whole = false;
-        if (clean_whole && combo.active && locked && split_mode && clean_fs4_now && dual.hop && elrs_vec_s1_diff >= 0 &&
+        if (clean_whole && rp->hz == 250 && combo.active && locked && split_mode && clean_fs4_now && dual.hop && elrs_vec_s1_diff >= 0 &&
             (clean_last_whole || (!clean_worker_busy && !uxQueueMessagesWaiting(dual_jobs)))) {
             if (!clean_capture_whole()) continue;
             j.whole = true;
@@ -1147,3 +1168,4 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
 }
 
 #include "command.h"
+#undef P

@@ -19,12 +19,13 @@ One indoor bench; signal levels are the S3's uncalibrated RSSI.
 | One floor up, RSSI about −76 dBm | 232 | 66 % of 1207 (78 % away from Wi-Fi channel 6) |
 | Walk around the house (earlier build) | held through walls; lost at about 25 m through two block walls with a body in the way | |
 
-After boot it locks in about 13 s; after a drop it locks again in about 0.6 s.
+After a reset it locked in 5–26 s (15 of 15 tries, Boxer in the same room); after a drop it locks again in about 0.6 s.
 
 With a stock **RadioMaster Boxer** (ELRS 4.x, same room, 250 Hz, telemetry 1:16) the S3 received 218 of the 234 control packets/s
 sent while replying; none of 1645 replies failed to start and 243 of 249 data replies were acknowledged (about 1.7 minutes). It follows the
 telemetry ratio and confirms uplink data. With Model Match on, it reads the radio's receiver number and reports a match after
-`MODEL n`; how the radio shows this has not been checked. The S3 firmware is 250 Hz only.
+`MODEL n`; how the radio shows this has not been checked. Listening only, it received 234 of 234. The S3 also has code for 500 Hz
+(receive, reply, automatic rate search), **not yet tested at 500 Hz**.
 
 Other chips:
 
@@ -51,7 +52,8 @@ Other chips:
    an undocumented debug path. We record the data part of every packet (1.93 ms, 22 symbols) into two SRAM banks in
    turn, tuned a quarter of the sample rate off the channel so the DC spike stays out of the way.
 2. **Follow the hops.** The binding phrase gives the same UID, hop sequence and CRC seed as ExpressLRS. SYNC packets
-   give the position in the sequence; the radio is retuned before each hop without a full recalibration.
+   give the position in the sequence; the radio is retuned before each hop without a full recalibration. The S3 reuses each
+   channel's PLL capacitor code and checks the lock (0.1 ms instead of 0.7, sometimes 3 ms).
 3. **Demodulate.** Core 0 filters the first half of the packet while the second half is still recording; core 1
    finishes, de-chirps and decodes. The filters use the S3's PIE vector instructions.
 4. **Decode.** ELRS uses Semtech's long interleaver with an (8,4) code. Every symbol becomes soft bits; if the CRC

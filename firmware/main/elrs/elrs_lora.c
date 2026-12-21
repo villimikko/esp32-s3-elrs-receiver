@@ -1223,7 +1223,7 @@ static int timed_search(const cf *y, int ny, float off, const elrs_lora_cfg_t *c
         weak_r[nw] = sc_r2; weak_w2[nw] = gray(((sc_k2 - kfix) % M + M) % M);
         words[nw++] = gray((z - 1 + M) % M);
     }
-    memcpy(weak_w, words, sizeof weak_w); weak_n = nw > 11 ? 11 : nw;   /* the first 11 symbols carry all payload bits */
+    memcpy(weak_w, words, sizeof weak_w); { const int pay = (64 + sf - 1) / sf; weak_n = nw > pay ? pay : nw; }   /* the first 11 symbols carry all payload bits */
     memset(out, 0, sizeof *out);
     out->chan_offset_hz = off; out->t_sfd = bt - (9 * N) / 4; out->score = bs; out->nsym = nw; out->kfix = kfix;
     li_decode(words, nw, cfg, out);

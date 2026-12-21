@@ -8,7 +8,13 @@
 #endif
 #define WAVES ((uint32_t *)0x3fcb9400u)
 enum { NSAMP=1728, NSYM=43, PERIOD=40960, FRAME_US=3328 };
-static uint8_t plan[NSYM] = {[14]=8,[15]=16,[16]=64,[17]=64,[18]=65,[19]=1,[20]=1};
+static uint8_t plan[NSYM]; static unsigned plan_n;
+static void plan_packet(const uint8_t pkt[8]) {
+    unsigned n=0;
+    while (n<(unsigned)rp->preamble) plan[n++]=0;
+    plan[n++]=8; plan[n++]=16; plan[n++]=64; plan[n++]=64; plan[n++]=65; plan[n++]=1; plan[n++]=1;      // sync word, 2.25 down, 2 fixed
+    plan_n=n+encode_li_any(pkt,plan+n,rp->sf,rp->cr);
+}
 _Static_assert(0x9400 + (3151 + NSAMP*2)*4 <= 0x10000, "bank 0 overrun");
 _Static_assert(0x5000 + ELRS_S1_BYTES <= 0x9400, "stage 1 overlap");
 _Static_assert(NSAMP <= IQ_WORDS && NSAMP % 4 == 0, "playback length");

@@ -5,32 +5,26 @@
 #include <stdint.h>
 #include <string.h>
 #include "elrs_lora.h"
+#include "rates.h"
 
 // Encode an eight-byte SF6 long-interleaved packet. Parallel bit planes and
 // the four trailing padding bits follow ext/LoRa-Long-Interleaver/src/lora_li.
-static void encode_li(const uint8_t bytes[8], uint8_t bins[22]) {
-    uint16_t plane[8] = {0};
-    uint8_t w = 255;
+static int encode_li_any(const uint8_t bytes[8], uint8_t *bins, int sf, int cr) {
+    uint16_t plane[8] = {0}; uint8_t w = 255; const int total = 16 * cr, n = (total + sf - 1) / sf;
     for (unsigned j = 0; j < 8; j++) {
         unsigned b = bytes[j] ^ w;
         w = (w << 1) | (((w >> 7) ^ (w >> 5) ^ (w >> 4) ^ (w >> 3)) & 1);
-        for (unsigned k = 0; k < 4; k++)
-            plane[k] |= (((b >> k) & 1) | ((b >> (k+3)) & 2)) << (2*j);
+        for (unsigned k = 0; k < 4; k++) plane[k] |= (((b >> k) & 1) | ((b >> (k+3)) & 2)) << (2*j);
     }
-    plane[4] = plane[0] ^ plane[1] ^ plane[2];
-    plane[5] = plane[1] ^ plane[2] ^ plane[3];
-    plane[6] = plane[0] ^ plane[1] ^ plane[3];
-    plane[7] = plane[0] ^ plane[2] ^ plane[3];
-    for (unsigned j = 0; j < 22; j++) {
+    plane[4] = plane[0] ^ plane[1] ^ plane[2]; plane[5] = plane[1] ^ plane[2] ^ plane[3];
+    plane[6] = plane[0] ^ plane[1] ^ plane[3]; plane[7] = plane[0] ^ plane[2] ^ plane[3];
+    for (int j = 0; j < n; j++) {
         unsigned g = 0;
-        for (unsigned k = 0; k < 6; k++) {
-            unsigned bit = 6*j+k;
-            if (bit >= 128) bit -= 127;
-            g |= ((plane[bit/16] >> (bit%16)) & 1) << k;
-        }
+        for (int k = 0; k < sf; k++) { int bit = sf*j+k; if (bit >= total) bit -= total-1; g |= ((plane[bit/16] >> (bit%16)) & 1) << k; }
         g ^= g >> 1; g ^= g >> 2; g ^= g >> 4;
-        bins[j] = (g + 1) & 63;
+        bins[j] = (g + 1) & ((1 << sf) - 1);
     }
+    return n;
 }
 
 #define UL_RESYNC 14u                   // ELRS_MSP_MAX_PACKAGES: 65-byte buffer / 5 bytes + 1
@@ -77,7 +71,7 @@ static void record_frame(history_t *h, const uint8_t p[8], int32_t slot, int64_t
     if (slot < 0 || (h->valid && slot <= h->last_slot) ||
         !frame_crc(p,base ^ (type == 2 ? 0 : (slot&255)))) return;
     if (type == 2) {
-        h->matched = p[1] == expected_index && p[2] == (slot & 255) && p[3] == 27 &&
+        h->matched = p[1] == expected_index && p[2] == (slot & 255) && p[3] == rp->code &&
                      (p[4] & 0x70) == 0 && p[5] == uid4 && ((p[6] ^ uid5) & 0xc0) == 0;   // no Gemini, normal protocol
         if (!h->matched) { h->rejected_sync++; memcpy(clean_bad,p+1,4); clean_bad[4]=p[5]==uid4 && p[6]==uid5; clean_bad_idx=expected_index; return; }
         const unsigned code = (p[4] >> 1) & 7, mm = (p[6] ^ uid5) & 63;

@@ -84,12 +84,12 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
 #endif
 #ifdef COMBO_RF_LINK
     const int denom=combo.rx.denom;
-    if (!denom || now-combo.last_plan<denom*3000) return false;
+    if (!denom || now-combo.last_plan<denom*rp->us*3/4) return false;
 #else
     const int denom=64;
     if (now-combo.last_plan<500000) return false;
 #endif
-    int32_t slot=(nref+(int32_t)((now-ref)/4000)+denom)&~(denom-1);
+    int32_t slot=(nref+(int32_t)((now-ref)/rp->us)+denom)&~(denom-1);
     int ch;
 #ifdef COMBO_RF_LINK
     ch=combo_channel(slot,nref,index);
@@ -98,8 +98,8 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     if (combo_channel(slot,nref,index)!=40) return false;
     ch=40;
 #endif
-    int64_t sfd=ref+(int64_t)(slot-nref)*4000;
-    if (sfd-now>(tune.dual ? clean_plan_dual : clean_plan) || sfd-now<1732+clean_lead+100) return false;   // must leave time for the radio setup
+    int64_t sfd=ref+(int64_t)(slot-nref)*rp->us;
+    if (sfd-now>(rp->hz!=250 ? rp->launch+clean_lead+500+rp->us : tune.dual ? clean_plan_dual : clean_plan) || sfd-now<rp->launch+clean_lead+100) return false;   // must leave time for the radio setup
     history_t snap;
     bool blocked;
     portENTER_CRITICAL(&dual.mux);
@@ -127,8 +127,8 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     const bool use_data=false;
     const unsigned pkg=0;
 #endif
-    int64_t launch=sfd+snap.latency-1732;
-    uint8_t pkt[8], bins[22];
+    int64_t launch=sfd+snap.latency-rp->launch;
+    uint8_t pkt[8];
     const unsigned seed=combo.rf ? dual.base : 0x1234;
     bool ok=(!combo.rf || !blocked) && prepare_stats(&snap,slot,launch,seed,pkt);
 #ifdef COMBO_RF_LINK
@@ -172,7 +172,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     bool locked=dual.phase && dual.locked && dual.hop && !dual.ring &&
                 dual.nonce_stage==2 &&
                 combo_channel(slot,dual.n_ref,dual.idx_ref)==ch;
-    int64_t updated=dual.t_ref+(int64_t)(slot-dual.n_ref)*4000+snap.latency-1732;
+    int64_t updated=dual.t_ref+(int64_t)(slot-dual.n_ref)*rp->us+snap.latency-rp->launch;
     blocked=combo.inhibited;
     portEXIT_CRITICAL(&dual.mux);
 #ifdef COMBO_RF_LINK
@@ -193,8 +193,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
         clean_data_ch=ch;
     }
 #endif
-    encode_li(pkt,bins);
-    memcpy(plan+21,bins,sizeof bins);
+    plan_packet(pkt);
     combo.planned++;
     combo.attempts++;
     int elapsed=0;

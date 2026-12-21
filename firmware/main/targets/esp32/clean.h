@@ -9,10 +9,11 @@ static const uint32_t clean_conj __attribute__((aligned(16))) = 0x3ffu << 10;
 
 static void prep_chirps(void) {
     clean_amp=clean_dyn && clean_steps[clean_step]<tune.amp ? clean_steps[clean_step] : tune.amp;
+    const int period=640<<rp->sf;             // samples per symbol * 13
     const float a=clean_amp, mi=tune.mi*1e-4f, mq=tune.mq*1e-4f, di=tune.di*.01f, dq=tune.dq*.01f;
     for (unsigned n=0; n<CLEAN_RING; ++n) {
-        float t=(n*13u%PERIOD)/(float)PERIOD;
-        float ph=2*(float)M_PI*32*(t*t-t), c=a*cosf(ph), s=a*sinf(ph);
+        float t=(n*13u%period)/(float)period;
+        float ph=2*(float)M_PI*(1<<(rp->sf-1))*(t*t-t), c=a*cosf(ph), s=a*sinf(ph);
         // x = s + m*conj(s) + d
         int i=lrintf(c+mi*c+mq*s+di), q=lrintf(s+mq*c-mi*s+dq);
         if (i>511) i=511;
@@ -87,8 +88,8 @@ static int IRAM_ATTR clean_dac_wait(uint32_t start, unsigned len) {
 static int IRAM_ATTR combo_play(uint32_t first, bool rf) {
 #ifdef COMBO_RF_ONCE
     if (!rf) return -8;
-    const bool dual=tune.dual && clean_dual_ok;
-    const unsigned ns=tune.dual && !dual && tune.ns>1728 ? 1728 : tune.ns;
+    const bool dual=tune.dual && clean_dual_ok && rp->sf==6;
+    const unsigned period=640u<<rp->sf, ns=rp->sf==5 ? 816 : tune.dual && !dual && tune.ns>1728 ? 1728 : tune.ns;     // SF5: same share of the symbol
     if (dual) clean_dual_used++;
     uint32_t *const buf[2]={IQ_BUFFER, dual ? CLEAN_BANK1 : IQ_BUFFER};
     static const uint32_t own[2]={4u,2u};
@@ -96,14 +97,14 @@ static int IRAM_ATTR combo_play(uint32_t first, bool rf) {
     // Items: code, length, start in quarter symbols. Whole-chirp mode joins the 2.25-symbol SFD's last quarter
     // to the preceding down chirp, so there is always a full symbol to prepare the next buffer.
     uint8_t code[NSYM]; uint16_t len[NSYM]; uint8_t at[NSYM]; unsigned items=0, quarters=0; uint32_t ended=0;
-    for (unsigned n=0; n<NSYM; n++) {
+    for (unsigned n=0; n<plan_n; n++) {
         if (plan[n]==65) { if (dual) len[items-1]+=784; quarters++; continue; }
         code[items]=plan[n]; len[items]=ns; at[items++]=quarters; quarters+=4;
     }
     clean_fill(buf[0],code[0],len[0],true,!dual);
     for (unsigned k=0; k<items; ++k) {
         const unsigned b=k&1;
-        const uint32_t target=first+(at[k]*PERIOD*6u+26)/52;
+        const uint32_t target=first+(at[k]*period*6u+26)/52;
         if (dual) { REG_WRITE(SRAM_OWNER_REG,base|own[b]); __asm__ volatile("memw" ::: "memory"); }
         int slack=(int32_t)(target-esp_cpu_get_cycle_count());
         if (k) { int sw=(int)(esp_cpu_get_cycle_count()-ended); if (dual && sw>clean_switch) clean_switch=sw; }
@@ -124,7 +125,7 @@ static int IRAM_ATTR combo_play(uint32_t first, bool rf) {
         if (r) { clean_fail_at=k; return r; }
         if (!dual && more) clean_fill(buf[0],code[k+1],len[k+1],true,true);
     }
-    while ((int32_t)(esp_cpu_get_cycle_count()-first)<FRAME_US*240) {}
+    while ((int32_t)(esp_cpu_get_cycle_count()-first)<(int)((quarters*period*6u+26)/52)) {}
     return 0;
 #else
     return -8;

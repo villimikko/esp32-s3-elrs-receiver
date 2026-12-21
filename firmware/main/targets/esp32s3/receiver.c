@@ -254,6 +254,26 @@ static inline bool elrs_s3_setup_pending(void) { uint8_t b; return usb_serial_jt
 #define ELRS_SETUP_EXTRA_HEAP() heap_caps_add_region(RING_BANK_BASE, RING_BANK_END)
 #define ELRS_ACQ(n, us) acquire_iq((n), 6, (us))   /* 6 = 16 MS/s */
 #define ELRS_SAMPLES IQ_BUFFER
+/* Receive retune with a remembered capacitor code. set_rf_freq_offset() recalibrates every time: 0.7 ms, and 3 ms when the
+ * calibration-done flag does not come. After one full tune per frequency, load the divider and the stored code and check that
+ * the PLL reports the code in range (the test rfpll_cap_init_cal uses). Otherwise, and every 256th time, tune fully. Receive only. */
+extern void rfpll_set_freq(unsigned mhz, unsigned xtal, int khz, uint8_t code[4]), write_rfpll_sdm(const uint8_t code[4]);
+extern unsigned read_pll_cap(void);
+extern uint32_t (**g_phyFuns)(unsigned, unsigned, unsigned);
+static uint16_t s3_cap[100]; static uint8_t s3_cap_uses[100]; static int s3_quick = 1; static unsigned s3_quick_ok, s3_quick_bad, s3_full;
+static void s3_rx_tune(unsigned mhz, int khz) {
+    const unsigned k = mhz - 2390;
+    if (s3_quick && k < 100 && s3_cap[k] && ++s3_cap_uses[k]) {
+        uint8_t code[4] = {0};
+        rfpll_set_freq(mhz, 0, khz, code); write_rfpll_sdm(code);
+        g_phyFuns[0x20c/4](s3_cap[k], 0, 0);
+        esp_rom_delay_us(30);
+        if (!((g_phyFuns[0x188/4](98, 1, 12) >> 2) & 3)) { s3_quick_ok++; return; }
+        s3_quick_bad++;
+    }
+    set_rf_freq_offset(0, mhz, khz); s3_full++;
+    if (k < 100) { s3_cap[k] = read_pll_cap(); s3_cap_uses[k] = 0; }
+}
 /* fast retune for hop mode: PLL offset only (no recalibration, no 3 ms settle); tuning is already off-grid */
 #define ELRS_TUNE_FAST(mhz) set_rf_freq_offset(0, (mhz), s3_fofs)
 #if CONFIG_SPIRAM

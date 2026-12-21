@@ -2,9 +2,15 @@
 // Serial control while the link runs: TXP 0|1 (dynamic power), TXL 0|1 (line per reply), TXG code (receive gain 30-82), TXF 0|1 (weak-signal repair), TXA 0|1 (avoid crowded channels), TXE us (setup lead), TXO us (launch shift), TXD i q (pin DC trim), TXT?, TXON, TXOFF, TXT dual ns amp backoff taper mi mq di dq [gsel gval]
 #pragma once
 static unsigned elrs_tuned_mhz;      // defined in elrs_cmd.h
+static const elrs_rate_t *rate_last = &elrs_rates[0];       // the rate of the last link, stored
+static void rate_store(void) {
+    nvs_handle_t h; rate_last = rp;
+    if (nvs_open("elrs", NVS_READWRITE, &h) == ESP_OK) { nvs_set_u8(h, "rate", rp->code); nvs_commit(h); nvs_close(h); }
+}
 static void model_load(void) {
-    nvs_handle_t h;
-    if (nvs_open("elrs", NVS_READONLY, &h) == ESP_OK) { nvs_get_u8(h, "model", &elrs_model); nvs_close(h); }
+    nvs_handle_t h; uint8_t r = 0;
+    if (nvs_open("elrs", NVS_READONLY, &h) == ESP_OK) { nvs_get_u8(h, "model", &elrs_model); nvs_get_u8(h, "rate", &r); nvs_close(h); }
+    for (unsigned i = 0; i < sizeof elrs_rates / sizeof *elrs_rates; i++) if (elrs_rates[i].code == r) rp = rate_last = &elrs_rates[i];
 }
 static bool model_store(uint8_t m) {
     nvs_handle_t h; if (nvs_open("elrs", NVS_READWRITE, &h) != ESP_OK) return false;
@@ -62,6 +68,12 @@ static void clean_poll(void) {
     if (sscanf(l,"TXSIMD %d",&part)==1) { elrs_simd_dechirp=part!=0; ELRS_REPLY("TXOK simd\n"); return; }
     if (sscanf(l,"TXONCE %d",&part)==1) { clean_tune_once=part!=0; ELRS_REPLY("TXOK once\n"); return; }
     if (sscanf(l,"TXSKIP %d",&part)==1) { clean_skip=part!=0; ELRS_REPLY("TXOK skip\n"); return; }
+    if (sscanf(l,"TXQUICK %d",&part)==1) { s3_quick=part!=0; ELRS_REPLY("TXOK quick\n"); return; }
+    if (!strcmp(l,"TXQ?")) {     // receive retunes: with the stored code, stored code refused, full; steps 0 and 1 in us
+        ELRS_REPLY("TXS tune quick=%u refused=%u full=%u avg=%u max=%d skipped=%u\n",s3_quick_ok,s3_quick_bad,s3_full,
+            (unsigned)(clean_cnt[0] ? clean_sum[0]/clean_cnt[0] : 0),clean_top[0],clean_skipped);
+        s3_quick_ok=s3_quick_bad=s3_full=clean_skipped=0; clean_sum[0]=clean_cnt[0]=0; clean_top[0]=0; return;
+    }
     if (!strcmp(l,"TXM?")) {     // packets per position after the last reply slot, then cleared
         char o[260]; int n=snprintf(o,sizeof o,"TXS pos");
         for (int i=0; i<16; i++) n+=snprintf(o+n,sizeof o-n," %u",(unsigned)clean_pos[i]);
@@ -83,10 +95,10 @@ static void clean_poll(void) {
         return;
     }
     if (!strcmp(l,"TXN?")) {     // short receive counters (the full status does not fit in one reply)
-        ELRS_REPLY("TXS t=%lld valid=%u misses=%u fixed=%u fixtries=%u gain=%d rssi=%d resets=%u acks=%u tries=%u data=%u err=%u sync=%u reject=%u ratio=%d uplink=%u model=%d/%d\n",
+        ELRS_REPLY("TXS t=%lld valid=%u misses=%u fixed=%u fixtries=%u gain=%d rssi=%d resets=%u acks=%u tries=%u data=%u err=%u sync=%u reject=%u ratio=%d uplink=%u model=%d/%d rate=%d\n",
             (long long)esp_timer_get_time(),dual.valid,dual.misses,clean_fixed,clean_fix_tries,(int)gain_code,combo.rx.rssi,clean_resets,combo.data_acks,combo.attempts,
             combo.data_sent[0]+combo.data_sent[1]+combo.data_sent[2],combo.errors,combo.rx.match_count,combo.rx.rejected_sync,combo.rx.denom,combo.rx.ul_count,
-            combo.rx.model==255 ? -1 : combo.rx.model,elrs_model==255 ? -1 : elrs_model);
+            combo.rx.model==255 ? -1 : combo.rx.model,elrs_model==255 ? -1 : elrs_model,rp->hz);
         return;
     }
     if (!strcmp(l,"TXT?")) {
