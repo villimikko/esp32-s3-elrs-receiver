@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Serial commands while the link runs: BIND <phrase>, TXON, TXOFF, TXN?, TXO us (launch shift), TXL us (setup lead).
+#pragma once
+static void link_poll(void) {
+    char l[96]; int v;
+    if (burst_serial_poll_line(l, sizeof l) != 1) return;
+    if (!strncmp(l, "BIND", 4) && elrs_setup_command(l)) return;   // BIND <phrase> | BIND - ; reset afterwards
+    if (!strcmp(l, "TXON")) { ctx.on = true; combo.started = combo.last_ack_time = esp_timer_get_time(); ELRS_REPLY("TXOK on\n"); return; }
+    if (!strcmp(l, "TXOFF")) { ctx.on = false; ELRS_REPLY("TXOK off\n"); return; }
+    if (sscanf(l, "TXO %d", &v) == 1 && v >= -1500 && v <= 1500) { ctx.shift = v; ELRS_REPLY("TXOK shift %d\n", v); return; }
+    if (sscanf(l, "TXL %d", &v) == 1 && v >= 500 && v <= 2800) { ctx.lead = v; ELRS_REPLY("TXOK lead %d\n", v); return; }
+    if (sscanf(l, "TXFIX %d", &v) == 1) { ctx.fix = v != 0; ELRS_REPLY("TXOK fix %d\n", v); return; }
+    if (!strcmp(l, "TXN?")) {
+        ELRS_REPLY("TXS t=%lld on=%d valid=%u misses=%u resets=%u sync=%u reject=%u cand=%u tries=%u err=%u data=%u acks=%u rssi=%d snrq=%d lat=%d\n",
+            (long long)esp_timer_get_time(), ctx.on, dual.valid, dual.misses, dual.dbg_reset, combo.rx.match_count, combo.rx.rejected_sync, combo.candidates,
+            combo.attempts, combo.errors, combo.data_sent[0] + combo.data_sent[1] + combo.data_sent[2], combo.data_acks, combo.rx.rssi, combo.rx.snr_q4, combo.rx.latency);
+        ELRS_REPLY("TXS2 setup=%d/%d back=%d late=%d att=%d shift=%d lead=%d good=%d fixed=%u/%u st=%d,%d,%d,%d,%d,%d\n", ctx.setup_us, ctx.setup_max, ctx.back_us, ctx.late, ctx.att,
+            ctx.shift, ctx.lead, __builtin_popcountll(combo.rx.valid), ctx.fixed, ctx.fix_tries, ctx.status[0], ctx.status[1], ctx.status[4], ctx.status[5], ctx.status[8], ctx.status[11]);
+        return;
+    }
+    if (!strcmp(l, "TXP?")) {      // average us per packet since the last TXP?
+        const unsigned a = profn[0] ? profn[0] : 1, c = profn[1] ? profn[1] : 1;
+        ELRS_REPLY("TXP capture=%u wait_buffer=%u stage1=%u | core1 stage23=%u all=%u n=%u,%u\n", (unsigned)(prof[0] / a), (unsigned)(prof[1] / a), (unsigned)(prof[2] / a),
+            (unsigned)(prof[3] / c), (unsigned)(prof[4] / c), a, c);
+        memset(prof, 0, sizeof prof); memset(profn, 0, sizeof profn); return;
+    }
+    if (!strcmp(l, "TXF?")) {      // fast filter against the plain one on pseudo-random samples
+        static uint32_t w[FIR_L + 4]; unsigned bad = 0, r = 1; uint32_t cyc = 0;
+        for (int n = 0; n < 130; n++) {
+            for (int i = 0; i < FIR_L + 4; i++) { r = r * 1103515245u + 12345u; w[i] = r; }
+            int32_t a, b; const uint32_t t = esp_cpu_get_cycle_count(); fir_once(w, n % 13, &a, &b); cyc += esp_cpu_get_cycle_count() - t;
+            bad += a != fir_plain(w, fir_c[n % 13][0], 0); bad += b != fir_plain(w, fir_c[n % 13][1], 1);
+        }
+        ELRS_REPLY("TXF wrong=%u of 260, cycles per output=%u\n", bad, (unsigned)(cyc / 130)); return;
+    }
+    ELRS_REPLY("TXERR\n");
+}

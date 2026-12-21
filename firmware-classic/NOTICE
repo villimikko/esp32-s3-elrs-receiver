@@ -1,0 +1,18 @@
+firmware-classic: notices
+=========================
+
+ESP-IDF project for the classic ESP32 (dual core). Modified version of ESP-SDR, https://github.com/ESPARGOS/esp-sdr, commit
+3ab3b65 (GPL-3.0-or-later; ESP-SDR contributors). Modified by villimikko, December 2026. Distributed under GPL-3.0 (../LICENSE).
+
+Changes made (December 2026):
+- Only the classic ESP32 target is kept. Added the ExpressLRS receiver (main/elrs/, main/targets/esp32/elrs_*.h, combo.h, telemetry.h).
+- main/targets/esp32/fir_ddc.h, fir_taps.h: one-stage receive filter for the MAC16 unit (tools/classic-filter/design_fir.py).
+- main/targets/esp32/turnaround.h: telemetry transmit by stepping the PHY tone generator.
+- main/targets/esp32/link_cmd.h: serial commands. receiver.c: shorter capture, tuning fs/4 below the channel.
+
+References:
+- Tone generator stepping: the technique is used earlier by https://github.com/Bezouro/esp32-classic-zigbee and
+  https://github.com/kaboom748/ESP-AnalogRadio (both GPL-3.0). Registers were taken from the ESP32 ROM and Espressif's PHY library.
+- ExpressLRS 4.0.0, https://github.com/ExpressLRS/ExpressLRS (GPL-3.0): hop sequence, CRC, packet layout, binding UID, telemetry formats.
+- Long-interleaver layout checked against https://github.com/lvttt/LoRa-Long-Interleaver (GPL-3.0).
+- esp-dsp (Apache-2.0) is used from ../firmware/components.

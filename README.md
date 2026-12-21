@@ -21,9 +21,9 @@ One indoor bench; signal levels are the S3's uncalibrated RSSI.
 
 After boot it locks in about 13 s; after a drop it locks again in about 0.6 s.
 
-Other chips (bench results, code not in this repo yet):
+Other chips:
 
-- **Classic ESP32:** also a working two-way link. 238 packets/s while replying, 444 of 450 data replies acknowledged in 5
+- **Classic ESP32** ([firmware-classic](firmware-classic)): also a working two-way link. 238 packets/s while replying, 444 of 450 data replies acknowledged in 5
   minutes (strong signal, remote one floor up). It cannot play IQ samples as far as we found, so it makes the LoRa chirps by
   stepping the PHY's tone generator in software. Weak signal is not compared yet.
 - **ESP32-C3:** receives about 40 packets/s (one core, no floating point). It sent complete ELRS-format test packets that
@@ -58,6 +58,16 @@ idf.py -C firmware -p /dev/ttyACM0 flash
 - Status: `TXB?` (packets, failures), `TXACQ?` (lock), `TXN?` (replies and acknowledgements).
 - `python3 tools/soak.py OUT.txt MINUTES` logs a long run; `python3 tools/ctl.py "CMD"` sends commands (Linux port names).
 
+**Classic ESP32** (original dual-core chip, 4 MB flash, USB serial at 2 Mbaud):
+
+```
+idf.py -C firmware-classic set-target esp32 build
+idf.py -C firmware-classic -p /dev/ttyUSB0 flash
+```
+
+Without a stored binding it opens a Wi-Fi setup page (network `ELRS-SDR-…`, password `expresslrs`, http://192.168.4.1). `BIND`,
+`TXON` and `TXOFF` work as above; status is `TXN?`. `python3 tools/classic.py "CMD"` sends commands.
+
 ## Safety and law
 
 - **Transmitting (`TXON`) is your responsibility.** Raw IQ playback is outside the radio's documented operating modes;
@@ -73,7 +83,7 @@ idf.py -C firmware -p /dev/ttyACM0 flash
 - [ExpressLRS](https://github.com/ExpressLRS/ExpressLRS) (GPL-3.0): the protocol.
 - [LoRa-Long-Interleaver](https://github.com/lvttt/LoRa-Long-Interleaver) and [gr-lora_sdr](https://github.com/tapparelj/gr-lora_sdr): LoRa decoding references.
 - [esp32-iq-tx](https://github.com/whstudio123/esp32-iq-tx) and [esp32-sdr-trx](https://github.com/jochenhammes/esp32-sdr-trx/tree/research/iq-tx): S3 transmit setup and timing.
-- [esp32-classic-zigbee](https://github.com/Bezouro/esp32-classic-zigbee): stepping the classic ESP32's tone generator to modulate; our classic transmitter uses the same technique.
+- [esp32-classic-zigbee](https://github.com/Bezouro/esp32-classic-zigbee): stepping the classic ESP32's tone generator to modulate; our classic transmitter uses the same technique, as does [ESP-AnalogRadio](https://github.com/kaboom748/ESP-AnalogRadio).
 - [esp-dsp](https://github.com/espressif/esp-dsp) (Apache-2.0): included component.
 - Earlier LoRa without a LoRa chip: [LORA32](https://github.com/lozaning/LORA32) (LoRa-style messaging on the S3's
   Wi-Fi radio, own framing), [zsdr](https://github.com/cyber-murmel/zsdr) (ESP32-S3 talking both ways with an SX1280),
