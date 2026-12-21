@@ -24,9 +24,10 @@ After boot it locks in about 13 s; after a drop it locks again in about 0.6 s.
 Other chips, receive only: **classic ESP32** about 120 packets/s (both cores, hopping), **ESP32-C3** about 40 (one
 core, no floating point).
 
-Transmit on them was only probed on the bench, with no telemetry link and no code here. The **C3** plays raw IQ from SRAM
-like the S3 (test tones only). On the **classic ESP32** we found no working IQ playback, but stepping its tone generator
-in software makes LoRa symbols: 94.5 % of 1080 test symbols were read back correctly by a C3 beside it.
+Transmit on them is a bench probe so far, with no telemetry link and no code here. Both sent complete ELRS-format test
+packets that decoded correctly, CRC included, from raw recordings made on the S3: the **C3** by playing raw IQ from SRAM
+like the S3 (one floor away), the **classic ESP32** by stepping its tone generator in software (same room; we found no
+working IQ playback on it). Neither has yet answered a real ELRS transmitter.
 
 ## How it works
 
