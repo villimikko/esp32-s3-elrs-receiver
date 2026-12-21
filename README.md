@@ -22,7 +22,11 @@ One indoor bench; signal levels are the S3's uncalibrated RSSI.
 After boot it locks in about 13 s; after a drop it locks again in about 0.6 s.
 
 Other chips, receive only: **classic ESP32** about 120 packets/s (both cores, hopping), **ESP32-C3** about 40 (one
-core, no floating point). Transmit was not tried on them.
+core, no floating point).
+
+Transmit on them was only probed on the bench, with no telemetry link and no code here. The **C3** plays raw IQ from SRAM
+like the S3 (test tones only). On the **classic ESP32** we found no working IQ playback, but stepping its tone generator
+in software makes LoRa symbols: 94.5 % of 1080 test symbols were read back correctly by a C3 beside it.
 
 ## How it works
 
@@ -80,7 +84,7 @@ idf.py -C firmware -p /dev/ttyACM0 flash
 ## How this was made
 
 A hobby project developed with AI help. **Claude Opus 5.5** (Anthropic, Claude Code) wrote most of the code and ran
-the bench tests. Reviews came from **GPT-6.3 Astra** (OpenAI), **Gemini 4 Neon** (Google), **DeepSeek V4 Pro** and
+the bench tests; **Opus 5.6** did the classic ESP32 transmit probe. Reviews came from **GPT-6.3 Astra** (OpenAI), **Gemini 4 Neon** (Google), **DeepSeek V4 Pro** and
 **DeepSeek Flash 4.1 (1214)**. Disputed points were settled by measurement.
 
 ## License
