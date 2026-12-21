@@ -620,7 +620,7 @@ void app_main(void) {
     usb_serial_jtag_driver_config_t usb = {.tx_buffer_size = 8192, .rx_buffer_size = 8192};
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb));
     ESP_ERROR_CHECK(esp_event_loop_create_default());
-    (void)elrs_setup_check;   /* BOOT within 2 s or SETUP flag: Wi-Fi binding page, never returns */
+    (void)elrs_setup_check;   /* Wi-Fi setup page: does not fit in RAM next to the S3 capture ring; bind over USB */
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));

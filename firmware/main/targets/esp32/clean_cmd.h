@@ -6,6 +6,7 @@ static void clean_poll(void) {
     char l[128];
     int r=burst_serial_poll_line(l,sizeof l);
     if (r!=1) return;
+    if (!strncmp(l,"BIND",4) && elrs_setup_command(l)) return;   /* BIND <phrase> | BIND? | BIND - while the link runs */
     clean_tune_t t=tune;
     t.gsel=0;
     if (!strcmp(l,"TXOFF")) { tune.on=0; ELRS_REPLY("TXOK off\n"); return; }

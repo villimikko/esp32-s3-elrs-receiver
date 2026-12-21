@@ -1,3 +1,23 @@
-This ESP-IDF project is based on ESP-SDR (https://github.com/ESPARGOS/esp-sdr, GPL-3.0), commit 3ab3b65,
-with the ExpressLRS receiver and transmitter added under main/elrs/ and main/targets/esp32/.
-components/esp-dsp is Espressif's esp-dsp (Apache-2.0).
+esp32-s3-elrs-receiver firmware: notices
+=========================================
+
+This ESP-IDF project is a modified version of ESP-SDR, https://github.com/ESPARGOS/esp-sdr, commit 3ab3b65
+(GPL-3.0-or-later; ESP-SDR contributors). Modified by villimikko, December 2026. The combined work is distributed
+under GPL-3.0 (see ../LICENSE), because the ExpressLRS-derived parts are GPL-3.0.
+
+Changes made (December 2026):
+- Added an ExpressLRS 2.4 GHz receiver: main/elrs/ (LoRa demodulator, long-interleaver decoder, soft and list
+  decoding) and main/targets/esp32/elrs_*.h, clean*.h, combo.h, command.h, telemetry.h, turnaround.h, s3_reply.h.
+- Changed the ESP32-S3 target (main/targets/esp32s3/) to start the ELRS link at boot, and the capture code for
+  whole-packet, two-bank capture.
+- Telemetry transmit (main/targets/esp32/s3_reply.h, turnaround.h): RF setup adapted from
+  https://github.com/whstudio123/esp32-iq-tx (GPL-3.0-or-later); single-shot playback timing after
+  https://github.com/jochenhammes/esp32-sdr-trx, branch research/iq-tx.
+
+Third-party code and references:
+- ExpressLRS 4.0.0, https://github.com/ExpressLRS/ExpressLRS (GPL-3.0): the hop sequence, CRC, packet layout,
+  binding-phrase UID and telemetry formats follow its source.
+- Capture bank rotation and PIE stores in main/common/ring_capture.* come from ESP-SDR, which credits
+  https://github.com/h0m3us3r/eSpDR (0BSD).
+- Long-interleaver layout checked against https://github.com/lvttt/LoRa-Long-Interleaver (GPL-3.0).
+- components/esp-dsp is Espressif's esp-dsp, https://github.com/espressif/esp-dsp (Apache-2.0, see its LICENSE).

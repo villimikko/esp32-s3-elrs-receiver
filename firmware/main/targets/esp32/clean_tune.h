@@ -14,7 +14,7 @@ typedef struct {
     int on;
     int gsel, gval;        // analog gain trial: 1 loopback gain word, 2 its third argument, 3 TX power-up argument
 } clean_tune_t;
-static clean_tune_t tune = {0, 1632, 32, 80, 64, -84, -180, 0, 0, 1, 0, 0};   // measured best on the bench
+static clean_tune_t tune = {0, 1632, 32, 80, 64, -84, -180, 0, 0, 0, 0, 0};   // on=0: no transmit until TXON   // measured best on the bench
 static volatile int clean_worker_busy;
 static unsigned clean_fallback, clean_dual_used;
 static int clean_last_status, clean_min_slack = 1 << 30;
