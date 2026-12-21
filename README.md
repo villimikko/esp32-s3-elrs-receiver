@@ -27,7 +27,7 @@ Other chips:
   minutes (strong signal, remote one floor up). It cannot play IQ samples as far as we found, so it makes the LoRa chirps by
   stepping the PHY's tone generator in software. With the remote further away (about
   −76 dBm, 3.5 minutes each way): 228 packets/s and 311 of 325 replies acknowledged, against the S3's 239 and 309 of 343.
-  Tested with a stock **RadioMaster Boxer** (ELRS 4.x, 25 mW, same room), which shows the telemetry on its screen:
+  Tested with a stock **RadioMaster Boxer** (ELRS 4.x, same room), which shows the telemetry on its screen:
 
   | Rate, telemetry ratio | Uplink packets/s while replying | Data replies acknowledged |
   |---|---:|---:|
