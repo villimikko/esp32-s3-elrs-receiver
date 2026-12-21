@@ -83,11 +83,13 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     if (combo.errors || combo.after || (combo.rf && combo.attempts)) return false;
 #endif
 #ifdef COMBO_RF_LINK
-    if (now-combo.last_plan<100000) return false;
+    const int denom=combo.rx.denom;
+    if (!denom || now-combo.last_plan<denom*3000) return false;
 #else
+    const int denom=64;
     if (now-combo.last_plan<500000) return false;
 #endif
-    int32_t slot=(nref+(int32_t)((now-ref)/4000)+64)&~63;
+    int32_t slot=(nref+(int32_t)((now-ref)/4000)+denom)&~(denom-1);
     int ch;
 #ifdef COMBO_RF_LINK
     ch=combo_channel(slot,nref,index);

@@ -2,6 +2,14 @@
 // Serial control while the link runs: TXP 0|1 (dynamic power), TXL 0|1 (line per reply), TXG code (receive gain 30-82), TXF 0|1 (weak-signal repair), TXA 0|1 (avoid crowded channels), TXE us (setup lead), TXO us (launch shift), TXD i q (pin DC trim), TXT?, TXON, TXOFF, TXT dual ns amp backoff taper mi mq di dq [gsel gval]
 #pragma once
 static unsigned elrs_tuned_mhz;      // defined in elrs_cmd.h
+static void model_load(void) {
+    nvs_handle_t h;
+    if (nvs_open("elrs", NVS_READONLY, &h) == ESP_OK) { nvs_get_u8(h, "model", &elrs_model); nvs_close(h); }
+}
+static bool model_store(uint8_t m) {
+    nvs_handle_t h; if (nvs_open("elrs", NVS_READWRITE, &h) != ESP_OK) return false;
+    const bool ok = nvs_set_u8(h, "model", m) == ESP_OK && nvs_commit(h) == ESP_OK; nvs_close(h); elrs_model = m; return ok;
+}
 static void clean_poll(void) {
     char l[128];
     int r=burst_serial_poll_line(l,sizeof l);
@@ -23,6 +31,8 @@ static void clean_poll(void) {
         return;
     }
     int part;
+    if (sscanf(l,"MODEL %d",&part)==1 && part>=-1 && part<=63) {    // receiver number for Model Match, -1 = off; stored
+        ELRS_REPLY(model_store(part<0 ? 255 : part) ? "TXOK model %d\n" : "TXERR nvs %d\n",part); return; }
     if (!strcmp(l,"TXBENCH")) {      // only with the remote off or on a lost slot: borrows both decode buffers
         int x, y; xQueueReceive(dual_free,&x,portMAX_DELAY); xQueueReceive(dual_free,&y,portMAX_DELAY);
         elrs_dsp_bench((const uint32_t *)ELRS_SAMPLES,16320,(int16_t *)chbuf[0]);
@@ -68,9 +78,10 @@ static void clean_poll(void) {
         return;
     }
     if (!strcmp(l,"TXN?")) {     // short receive counters (the full status does not fit in one reply)
-        ELRS_REPLY("TXS t=%lld valid=%u misses=%u fixed=%u fixtries=%u gain=%d rssi=%d resets=%u acks=%u tries=%u data=%u\n",
+        ELRS_REPLY("TXS t=%lld valid=%u misses=%u fixed=%u fixtries=%u gain=%d rssi=%d resets=%u acks=%u tries=%u data=%u err=%u sync=%u reject=%u ratio=%d uplink=%u model=%d/%d\n",
             (long long)esp_timer_get_time(),dual.valid,dual.misses,clean_fixed,clean_fix_tries,(int)gain_code,combo.rx.rssi,clean_resets,combo.data_acks,combo.attempts,
-            combo.data_sent[0]+combo.data_sent[1]+combo.data_sent[2]);
+            combo.data_sent[0]+combo.data_sent[1]+combo.data_sent[2],combo.errors,combo.rx.match_count,combo.rx.rejected_sync,combo.rx.denom,combo.rx.ul_count,
+            combo.rx.model==255 ? -1 : combo.rx.model,elrs_model==255 ? -1 : elrs_model);
         return;
     }
     if (!strcmp(l,"TXT?")) {

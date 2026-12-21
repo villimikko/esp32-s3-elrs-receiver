@@ -35,8 +35,9 @@ Other chips:
   | 500 Hz, 1:16 | about 400 of 469 sent | 243 of 252 (first minute) |
 
   It finds the rate (250 or 500 Hz) by itself, follows the telemetry ratio and confirms uplink data, so the radio's ELRS Lua
-  script works normally. Model Match (`MODEL n`) is written but not tested. The S3 firmware does not have these yet: it needs 250 Hz, ratio
-  1:64 and Model Match off. The classic sends demo telemetry: a moving battery voltage and a flight mode text.
+  script works normally. Model Match (`MODEL n`) is written but not tested. The S3 firmware
+  has the same telemetry ratio, uplink confirmation and Model Match code, **not yet tested with a radio**; it is 250 Hz only.
+  The classic sends demo telemetry: a moving battery voltage and a flight mode text.
 - **ESP32-C3:** receives about 40 packets/s (one core, no floating point). It sent complete ELRS-format test packets that
   decoded correctly from raw S3 recordings, but it has not answered a real transmitter.
 

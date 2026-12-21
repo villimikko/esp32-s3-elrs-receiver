@@ -82,6 +82,7 @@ static void combo_link_start(void) {
     memset(&combo,0,sizeof combo);
     prep_chirps();
     combo.active=true; combo.u4=u[4]; combo.rf=true;
+    model_load();
     combo.deadline=0x7fffffffffffffffLL;
     elrs_req_ring=false;
     elrs_req_hop=true;
