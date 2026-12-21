@@ -25,7 +25,8 @@ Other chips:
 
 - **Classic ESP32** ([firmware-classic](firmware-classic)): also a working two-way link. 238 packets/s while replying, 444 of 450 data replies acknowledged in 5
   minutes (strong signal, remote one floor up). It cannot play IQ samples as far as we found, so it makes the LoRa chirps by
-  stepping the PHY's tone generator in software. Weak signal is not compared yet.
+  stepping the PHY's tone generator in software. With the remote further away (about
+  −76 dBm, 3.5 minutes each way): 228 packets/s and 311 of 325 replies acknowledged, against the S3's 239 and 309 of 343.
 - **ESP32-C3:** receives about 40 packets/s (one core, no floating point). It sent complete ELRS-format test packets that
   decoded correctly from raw S3 recordings, but it has not answered a real transmitter.
 
