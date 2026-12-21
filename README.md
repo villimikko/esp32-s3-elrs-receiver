@@ -80,8 +80,12 @@ idf.py -C firmware -p /dev/ttyACM0 flash
   [CrossPad SDR](https://github.com/CrossPad/crosspad-sdr), [ESPsoup](https://github.com/pit711/ESPsoup) (detects
   ELRS), [LoLRa](https://github.com/cnlohr/lolra) (900 MHz from MCU peripherals), [Wi-Lo](https://arxiv.org/abs/2105.04998)
   (LoRa from Wi-Fi cards).
-- What this project adds, as far as we know: decoding stock ExpressLRS control packets on the ESP32 in real time, and
-  telemetry replies that a stock ELRS transmitter accepts. See [firmware/NOTICE](firmware/NOTICE) for details.
+- **Receive on the ESP32-S3 was published before us:** [elrs-s3](https://github.com/jsky2530/elrs-s3) (18 December 2026) is an
+  independent ExpressLRS receiver on the S3's own radio (ELRS 3.3.1, 50 Hz, PWM outputs, no telemetry yet).
+  [esp32-bare-lora](https://github.com/offcats/esp32-bare-lora) sends and receives LoRa-style frames between two S3 boards.
+- What we have not found elsewhere (searched 21 December 2026): telemetry replies from a bare ESP32 that a stock ELRS
+  transmitter accepts, ELRS at 250 Hz on these chips, and a two-way ELRS link on the classic ESP32. Corrections are welcome.
+  See [firmware/NOTICE](firmware/NOTICE) for details.
 
 ## How this was made
 
