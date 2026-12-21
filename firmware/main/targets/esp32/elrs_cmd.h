@@ -1,0 +1,1149 @@
+#pragma once
+/* On-chip ELRS LoRa receive benchmark: "ELRS <captures> [sf cr inverted]".
+ * Captures 16380 samples at 16 MS/s, screens the ELRS channels inside the window, decodes
+ * candidate channels on the ESP32 itself and reports timing and decoded packets. */
+#include "elrs_lora.h"
+#include "esp_heap_caps.h"
+#include <math.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_timer.h"
+/* Wait for a capture time: sleep through the scheduler for the bulk (CPU free for other tasks), spin only the
+   last ~1.5 ms for timing precision. */
+static void elrs_wait_until(int64_t t) {
+    const int64_t tick_us = 1000000 / configTICK_RATE_HZ;
+    int64_t left = t - esp_timer_get_time();
+    if (left > 1500 + tick_us) vTaskDelay((TickType_t)((left - 1500) / tick_us));
+    while (esp_timer_get_time() < t) {}
+}
+#ifndef ELRS_ACQ
+#define ELRS_ACQ(n, us) acquire_iq((n), 0, 0, (us))
+#endif
+#ifndef ELRS_SAMPLES
+#define ELRS_SAMPLES samples
+#endif
+#ifndef ELRS_REPLY
+#define ELRS_REPLY reply
+#endif
+static inline int32_t elrs_slots(int64_t dt, int64_t p) { return (int32_t)((dt + (dt < 0 ? -p/2 : p/2)) / p); }
+static uint32_t elrs_now(void) { return (uint32_t)esp_timer_get_time(); }
+
+static bool elrs_command(const char *line) {
+    unsigned count, sf = 5, cr = 6, inv = 0;
+    int got = sscanf(line, "ELRS %u %u %u %u", &count, &sf, &cr, &inv);
+    if (got < 1 || strncmp(line, "ELRS ", 5)) return false;
+    if (count < 1 || count > 100000 || (sf != 5 && sf != 6) || (cr != 5 && cr != 6 && cr != 8)) {
+        ELRS_REPLY("ERR args\n");
+        return true;
+    }
+    elrs_lora_now_us = elrs_now;
+    elrs_lora_cfg_t cfg = {(uint8_t)sf, (uint8_t)cr, 8, inv != 0, 0, 0, false};
+    float offs[16], chans[16];
+    int nch = 0;
+    for (int i = 0; i < 80 && nch < 16; i++) {
+        float c = 2400.4f + i, d = c - (float)frequency_mhz;
+        if (d > -7.45f && d < 7.45f) { chans[nch] = c; offs[nch++] = d * 1e6f; }
+    }
+    uint64_t acq = 0, pack = 0, screen = 0, dec = 0, worst_dec = 0;
+    elrs_lora_timing_t tm = {0};
+    unsigned attempts = 0, valid = 0, withpl = 0, fails = 0;
+    int64_t start = esp_timer_get_time();
+    for (unsigned k = 0; k < count; k++) {
+        unsigned el;
+        int64_t t0 = esp_timer_get_time();
+        if (!ELRS_ACQ(16380, &el)) { fails++; continue; }
+        int64_t t1 = esp_timer_get_time();
+        pack_iq8(16380);
+        int64_t t2 = esp_timer_get_time();
+        float pwr[16], noise;
+        const int8_t *iq = (const int8_t *)ELRS_SAMPLES;
+        elrs_lora_band_power(iq, 16380, offs, nch, pwr, &noise);
+        int64_t t3 = esp_timer_get_time();
+        for (int c = 0; c < nch; c++) {
+            if (pwr[c] < 4 * noise) continue;   /* ~6 dB: the demodulator works to ~0 dB SNR */
+            // a packet leaks into the neighbouring 1 MHz channels: only try local maxima
+            if ((c > 0 && pwr[c - 1] > pwr[c]) || (c + 1 < nch && pwr[c + 1] > pwr[c])) continue;
+            attempts++;
+            elrs_lora_decode_t d[2];
+            int64_t td = esp_timer_get_time();
+            int nd = elrs_lora_decode_channel(iq, 16380, offs[c], &cfg, d, 2, &tm);
+            uint64_t dt = esp_timer_get_time() - td;
+            dec += dt;
+            if (dt > worst_dec) worst_dec = dt;
+            for (int i = 0; i < nd; i++) {
+                if (!d[i].have_payload) continue;
+                withpl++;
+                int init = elrs_ota4_solve_init(d[i].payload);
+                bool ok = d[i].parity_ok == d[i].parity_total && d[i].parity_total > 0;
+                if (ok) valid++;
+                if (!ok) continue;
+                uint16_t ch[4];
+                elrs_ota4_channels(d[i].payload, ch);
+                ELRS_REPLY("PKT %u %.1f %02x%02x%02x%02x%02x%02x%02x%02x init=%04x par=%d/%d ch=%u,%u,%u,%u t=%lld\n",
+                      k, chans[c], d[i].payload[0], d[i].payload[1], d[i].payload[2], d[i].payload[3],
+                      d[i].payload[4], d[i].payload[5], d[i].payload[6], d[i].payload[7], init,
+                      d[i].parity_ok, d[i].parity_total, ch[0], ch[1], ch[2], ch[3], (long long)(t0 - start));
+            }
+        }
+        acq += t1 - t0; pack += t2 - t1; screen += t3 - t2;
+        if ((k & 15) == 15) vTaskDelay(1);   /* let the idle task feed the watchdog */
+    }
+    int64_t wall = esp_timer_get_time() - start;
+    ELRS_REPLY("ELRSTIME caps=%u fails=%u wall_us=%lld acq_us=%llu pack_us=%llu screen_us=%llu decode_us=%llu ddc_us=%u search_demod_us=%u\n",
+          count, fails, (long long)wall, acq, pack, screen, dec, (unsigned)tm.us_ddc, (unsigned)tm.us_search);
+    ELRS_REPLY("ELRSDONE attempts=%u worst_decode_us=%llu with_payload=%u parity_ok=%u static_bytes=%d free_heap=%u min_free_heap=%u\n",
+          attempts, worst_dec, withpl, valid, elrs_lora_static_bytes(),
+          (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT));
+    return true;
+}
+
+/* Phase-locked mode: "ELRSL <captures> [period_us] [crc_hi]".
+ * After a valid packet, captures are started on the packet grid so the SFD lands ~150 us into the
+ * burst, and the SFD search is limited to +-60 us around that point. crc_hi (6 bits, the ELRS CRC
+ * initializer high bits of this link, 0x1F here) makes acceptance strict; 255 = parity only. */
+static bool elrs_locked_command(const char *line) {
+    unsigned count, period = 2000, crc_hi = 255;
+    if (strncmp(line, "ELRSL ", 6) || sscanf(line, "ELRSL %u %u %u", &count, &period, &crc_hi) < 1) return false;
+    elrs_lora_now_us = elrs_now;
+    elrs_lora_cfg_t cfg = {5, 6, 8, false, 0, 0, false};
+    float offs[16], chans[16];
+    int nch = 0;
+    for (int i = 0; i < 80 && nch < 16; i++) {
+        float c = 2400.4f + i, d = c - (float)frequency_mhz;
+        if (d > -7.45f && d < 7.45f) { chans[nch] = c; offs[nch++] = d * 1e6f; }
+    }
+    const float SPS = 1.625f;              /* channel ELRS_SAMPLES per microsecond */
+    const int target = (int)(150 * SPS);   /* desired SFD position in the burst */
+    bool locked = false;
+    int64_t phase_ref = 0;                 /* absolute time (us) of a reference SFD (+const delay) */
+    int64_t lead = 0;                      /* learned: capture start -> sample 0 offset correction */
+    unsigned valid = 0, locked_caps = 0, locked_hits = 0, attempts = 0, dupes = 0;
+    int64_t start = esp_timer_get_time(), last_valid_t = 0;
+    uint64_t gap_max = 0, gaps_sum = 0; unsigned ngaps = 0;
+    uint8_t lastpl[8] = {0};
+    for (unsigned k = 0; k < count; k++) {
+        if (locked) {
+            /* next slot whose SFD is at least 200 us in the future */
+            int64_t now = esp_timer_get_time();
+            int64_t want = phase_ref - lead - target / SPS;     /* capture start for slot 0 */
+            int64_t slots = (now + 200 - want + period - 1) / period;
+            int64_t t_start = want + slots * period;
+            elrs_wait_until(t_start);
+            cfg.search_lo = target - (int)(60 * SPS);
+            cfg.search_hi = target + (int)(60 * SPS);
+        } else {
+            cfg.search_lo = cfg.search_hi = 0;
+        }
+        unsigned el;
+        int64_t t0 = esp_timer_get_time();
+        if (!ELRS_ACQ(16380, &el)) continue;
+        pack_iq8(16380);
+        if (locked) locked_caps++;
+        float pwr[16], noise;
+        const int8_t *iq = (const int8_t *)ELRS_SAMPLES;
+        elrs_lora_band_power(iq, 16380, offs, nch, pwr, &noise);
+        bool hit = false;
+        for (int c = 0; c < nch && !hit; c++) {
+            if (pwr[c] < 4 * noise) continue;   /* ~6 dB: the demodulator works to ~0 dB SNR */
+            if ((c > 0 && pwr[c - 1] > pwr[c]) || (c + 1 < nch && pwr[c + 1] > pwr[c])) continue;
+            attempts++;
+            elrs_lora_decode_t d[1];
+            int nd = elrs_lora_decode_channel(iq, 16380, offs[c], &cfg, d, 1, NULL);
+            if (nd < 1 || !d[0].have_payload || d[0].parity_ok != d[0].parity_total || d[0].parity_total < 1) continue;
+            int init = elrs_ota4_solve_init(d[0].payload);
+            if (crc_hi != 255 && (init < 0 || (unsigned)(init >> 8) != crc_hi)) continue;
+            if (!memcmp(lastpl, d[0].payload, 8)) { dupes++; continue; }
+            memcpy(lastpl, d[0].payload, 8);
+            hit = true; valid++;
+            int64_t t_sfd = t0 + (int64_t)(d[0].t_sfd / SPS);
+            if (!locked) { phase_ref = t_sfd; lead = 0; locked = true; }
+            else {
+                locked_hits++;
+                /* phase error modulo period, folded to +-period/2, then a gentle correction */
+                int64_t err = (t_sfd - phase_ref) % period;
+                if (err > (int64_t)period / 2) err -= period;
+                if (err < -(int64_t)period / 2) err += period;
+                phase_ref += err / 2;
+            }
+            if (last_valid_t) {
+                uint64_t g = t_sfd - last_valid_t; gaps_sum += g; ngaps++;
+                if (g > gap_max) gap_max = g;
+            }
+            last_valid_t = t_sfd;
+            uint16_t ch[4];
+            elrs_ota4_channels(d[0].payload, ch);
+            ELRS_REPLY("PKT %u %.1f %02x%02x%02x%02x%02x%02x%02x%02x init=%04x ch=%u,%u,%u,%u t=%lld sfd=%d L=%d\n",
+                  k, chans[c], d[0].payload[0], d[0].payload[1], d[0].payload[2], d[0].payload[3], d[0].payload[4],
+                  d[0].payload[5], d[0].payload[6], d[0].payload[7], init, ch[0], ch[1], ch[2], ch[3],
+                  (long long)(t_sfd - start), d[0].t_sfd, locked ? 1 : 0);
+        }
+        if ((k & 15) == 15) vTaskDelay(1);
+    }
+    int64_t wall = esp_timer_get_time() - start;
+    ELRS_REPLY("ELRSLDONE caps=%u wall_us=%lld valid=%u rate_x100=%u locked_caps=%u locked_hits=%u attempts=%u dupes=%u gap_avg_us=%llu gap_max_us=%llu\n",
+          count, (long long)wall, valid, (unsigned)(valid * 100000000ull / (wall ? wall : 1)), locked_caps, locked_hits,
+          attempts, dupes, ngaps ? gaps_sum / ngaps : 0, gap_max);
+    return true;
+}
+
+/* "ELRSBENCH": time building blocks on the current capture buffer. */
+#ifdef ELRS_STAGE1_SIMD
+/* "ELRSS1CMP": one raw burst through the scalar and the SIMD stage 1, compare outputs (2.4 MHz offset). */
+static bool elrs_s1cmp_command(const char *line) {
+    if (strcmp(line, "ELRSS1CMP")) return false;
+    unsigned el;
+    if (!ELRS_ACQ(16380, &el)) { ELRS_REPLY("ERR capture\n"); return true; }
+    int16_t *a = (int16_t *)0x3fcb0000u, *b = (int16_t *)0x3fcb5000u;
+    int64_t t0 = esp_timer_get_time();
+    int ma = elrs_lora_stage1_words((const uint32_t *)ELRS_SAMPLES, 16380, 2.4e6f, false, a);
+    int64_t t1 = esp_timer_get_time();
+    int mb = elrs_lora_stage1_words_simd((const uint32_t *)ELRS_SAMPLES, 16380, 2.4e6f, false, b);
+    int64_t t2 = esp_timer_get_time();
+    int n = ma < mb ? ma : mb; int64_t se = 0, sa = 0; int maxd = 0, maxa = 0;
+    for (int k = 0; k < 2 * n; k++) { int d = a[k] - b[k]; if (d < 0) d = -d; if (d > maxd) maxd = d; se += (int64_t)d * d; sa += (int64_t)a[k] * a[k]; if (abs(a[k]) > maxa) maxa = abs(a[k]); }
+    ELRS_REPLY("S1CMP scalar_us=%lld simd_us=%lld m=%d/%d maxdiff=%d rms_err=%d rms_sig=%d maxabs=%d\n", (long long)(t1 - t0), (long long)(t2 - t1),
+               ma, mb, maxd, (int)sqrtf((float)se / (2 * n)), (int)sqrtf((float)sa / (2 * n)), maxa);
+    return true;
+}
+#endif
+static bool elrs_bench_command(const char *line) {
+#ifdef ELRS_STAGE1_SIMD
+    if (elrs_s1cmp_command(line)) return true;
+#endif
+    if (strcmp(line, "ELRSBENCH")) return false;
+    unsigned el;
+    if (!ELRS_ACQ(16380, &el)) { ELRS_REPLY("ERR capture\n"); return true; }
+    pack_iq8(16380);
+    const volatile int8_t *iq = (const volatile int8_t *)ELRS_SAMPLES;
+    int64_t t0 = esp_timer_get_time();
+    int32_t acc = 0;
+    for (int i = 0; i < 2 * 16380; i++) acc += iq[i];            /* read the reserved SRAM bank */
+    int64_t t1 = esp_timer_get_time();
+#ifdef ELRS_WORKBUF
+    int8_t *copy = (int8_t *)ELRS_WORKBUF;
+#else
+    int8_t *copy = malloc(2 * 16380);
+#endif
+    if (!copy) { ELRS_REPLY("ERR nomem\n"); return true; }
+    memcpy(copy, (const void *)ELRS_SAMPLES, 2 * 16380);
+    int64_t t2 = esp_timer_get_time();
+    for (int i = 0; i < 2 * 16380; i++) acc += copy[i];          /* read normal DRAM */
+    int64_t t3 = esp_timer_get_time();
+    elrs_lora_cfg_t cfg = {5, 6, 8, false, 0, 0, false};
+    elrs_lora_decode_t d[1];
+    elrs_lora_timing_t tm = {0};
+    elrs_lora_now_us = elrs_now;
+    elrs_lora_decode_channel((const int8_t *)ELRS_SAMPLES, 16380, 0, &cfg, d, 1, &tm);
+    uint32_t ddc_reserved = tm.us_ddc, srch = tm.us_search;
+    {   /* stage profile on the DRAM copy */
+        extern int elrs_prof_mode; unsigned pm[3];
+        for (int mode = 2; mode >= 0; mode--) {
+            elrs_prof_mode = mode; elrs_lora_timing_t t2 = {0};
+            elrs_lora_decode_channel(copy, 16380, 0, &cfg, d, 1, &t2); pm[mode] = t2.us_ddc;
+        }
+        elrs_prof_mode = 0;
+        {   /* memory speed: 4 KB in the work buffer vs 4 KB on the stack */
+            static volatile int32_t msink; int8_t stk[4096]; memcpy(stk, copy, sizeof stk);
+            int64_t m0 = esp_timer_get_time(); int32_t s = 0;
+            for (int r = 0; r < 8; r++) for (int i = 0; i < 4096; i += 4) s += *(const int32_t *)(copy + i);
+            int64_t m1 = esp_timer_get_time();
+            for (int r = 0; r < 8; r++) for (int i = 0; i < 4096; i += 4) s += *(const int32_t *)(stk + i);
+            int64_t m2 = esp_timer_get_time(); msink = s;
+            ELRS_REPLY("MEMSPEED workbuf_32KB_us=%lld stack_32KB_us=%lld\n", (long long)(m1 - m0), (long long)(m2 - m1));
+        }
+#if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
+        {   /* split pieces on this core with the other core idle: SF6 channelise + timed search (narrow / wide) */
+#ifdef ELRS_CHBUF2_ADDR
+            void *cb = (void *)ELRS_CHBUF2_ADDR; const bool cb_heap = false;
+#else
+            void *cb = heap_caps_malloc(elrs_lora_ch_bytes(), MALLOC_CAP_8BIT); const bool cb_heap = true;
+#endif
+            if (cb) {
+                elrs_lora_cfg_t c6 = {6, 8, 8, false, 0, 0, false}; elrs_lora_decode_t d6;
+                int64_t a0 = esp_timer_get_time();
+                int ny = elrs_lora_channelise(copy, 16380, 0, false, cb);
+                int64_t a1 = esp_timer_get_time();
+                extern volatile unsigned elrs_fft_calls; unsigned f0 = elrs_fft_calls;
+                elrs_lora_decode_timed_ch(cb, ny, 0, &c6, -64, 24, &d6);
+                int64_t a2 = esp_timer_get_time(); unsigned f1 = elrs_fft_calls;
+                ELRS_REPLY("SPLITFFT narrow_calls=%u\n", f1 - f0);
+                { extern void elrs_lora_fft_profile(unsigned us[4]); unsigned u4[4]; elrs_lora_fft_profile(u4);
+                  ELRS_REPLY("FFTPROF x100 sym_fft_us=%u fft_us=%u bitrev_us=%u dechirp_us=%u\n", u4[0], u4[1], u4[2], u4[3]); }
+#ifdef ELRS_SC16_BENCH
+                { extern void elrs_lora_sc16_profile(unsigned us[2]); unsigned u2[2]; elrs_lora_sc16_profile(u2);
+                  ELRS_REPLY("SC16PROF x100 sym_sc16_us=%u s3_fft_us=%u\n", u2[0], u2[1]); }
+#endif
+                elrs_lora_decode_timed_ch(cb, ny, 0, &c6, -64, 72, &d6);
+                int64_t a3 = esp_timer_get_time();
+                ELRS_REPLY("SPLITBENCH chan_us=%lld search24_us=%lld search72_us=%lld\n", (long long)(a1 - a0), (long long)(a2 - a1), (long long)(a3 - a2));
+                if (cb_heap) heap_caps_free(cb);
+            } else ELRS_REPLY("SPLITBENCH nomem\n");
+        }
+#endif
+        ELRS_REPLY("BENCHDDC read_only_us=%u stage1_us=%u full_us=%u\n", pm[2], pm[1], pm[0]);
+    }
+    memset(&tm, 0, sizeof tm);
+    elrs_lora_decode_channel(copy, 16380, 0, &cfg, d, 1, &tm);
+    ELRS_REPLY("BENCH read_reserved_us=%lld memcpy_us=%lld read_dram_us=%lld ddc_from_reserved_us=%u ddc_from_dram_us=%u search_us=%u/%u acc=%d\n",
+          (long long)(t1 - t0), (long long)(t2 - t1), (long long)(t3 - t2), ddc_reserved, tm.us_ddc, srch, tm.us_search, (int)acc);
+#ifndef ELRS_WORKBUF
+    free(copy);
+#endif
+    return true;
+}
+
+/* FHSS-aware tracking: "ELRSF <captures> <uid2..5 as 8 hex digits>".
+ * Waits for a SYNC packet (sync channel 2440.4 MHz) to learn sequence index + nonce, then captures only
+ * slots whose hop channel is receivable at the current tuning (in-band, or aliased by +-16 MHz), decodes
+ * that channel with a narrow SFD search and checks the decoded nonce against the prediction. */
+static uint8_t fhss_seq[240];
+static uint32_t fhss_rng;
+static uint16_t fhss_rand(void) { fhss_rng = (214013u * fhss_rng + 2531011u) % 2147483648u; return fhss_rng >> 16; }
+static void fhss_build(uint32_t seed) {
+    fhss_rng = seed;
+    for (int i = 0; i < 240; i++) fhss_seq[i] = (i % 80 == 0) ? 40 : (i % 80 == 40) ? 0 : i % 80;
+    for (int i = 0; i < 240; i++) {
+        if (i % 80 == 0) continue;
+        int off = (i / 80) * 80, r = fhss_rand() % 79 + 1;
+        uint8_t t = fhss_seq[i]; fhss_seq[i] = fhss_seq[off + r]; fhss_seq[off + r] = t;
+    }
+}
+/* channel -> offset from the tuned centre as seen in the 16 MS/s capture (aliasing folds +-16 MHz) */
+static bool fhss_offset(int ch, float *off) {
+    float f = 2400.4f + ch - (float)frequency_mhz;
+    if (f > 8.0f) f -= 16.0f;
+    else if (f < -8.0f) f += 16.0f;
+    if (f > 7.45f || f < -7.45f) return false;
+    if (2400.4f + ch - (float)frequency_mhz > 24.0f || 2400.4f + ch - (float)frequency_mhz < -24.0f) return false;
+    *off = f * 1e6f;
+    return true;
+}
+
+static bool elrs_fhss_command(const char *line) {
+    unsigned count, uid;
+    if (strncmp(line, "ELRSF ", 6) || sscanf(line, "ELRSF %u %x", &count, &uid) != 2) return false;
+    uint8_t u2 = uid >> 24, u3 = uid >> 16, u4 = uid >> 8, u5 = uid;
+    fhss_build(((uint32_t)u2 << 24) | ((uint32_t)u3 << 16) | ((uint32_t)u4 << 8) | (uint8_t)(u5 ^ 4));
+    const unsigned crc_hi = ((((unsigned)u4 << 8) | u5) ^ 0x0400u) >> 8 & 0x3F;
+    elrs_lora_now_us = elrs_now;
+    elrs_lora_cfg_t cfg = {5, 6, 8, false, 0, 0, false};
+    const float SPS = 1.625f, P = 2000.0f;
+    const int target = (int)(100 * SPS);
+    const unsigned NLOCK = 13600;   /* 850 us: SFD at 100 us + 17.25 symbols + margin */
+    float offs[16]; int nch = 0;
+    for (int i = 0; i < 80 && nch < 16; i++) {
+        float d = 2400.4f + i - (float)frequency_mhz;
+        if (d > -7.45f && d < 7.45f) offs[nch++] = d * 1e6f;
+    }
+    /* acquisition state */
+    bool phase = false, locked = false;
+    int64_t t_ref = 0; int32_t n_ref = 0; int idx_ref = 0;
+    static uint8_t cand[240]; int ncand = 0;
+    unsigned valid = 0, caps = 0, nonce_err = 0, misses = 0, syncs = 0, acq_pkts = 0;
+    int64_t start = esp_timer_get_time(), last_t = 0, lock_t = 0; uint64_t gap_max = 0, gap_sum = 0; unsigned ngap = 0;
+    uint64_t w_wait = 0, w_acq = 0, w_dec = 0;
+    for (unsigned k = 0; k < count; k++) {
+        int32_t n_slot = 0; float off = 0;
+        int64_t tw0 = esp_timer_get_time();
+        if (phase) {
+            int64_t now = esp_timer_get_time();
+            int32_t n = n_ref + (int32_t)((now + 400 - t_ref) / (int64_t)P) + 1;
+            if (locked) {
+                for (int tries = 0; tries < 400; tries++, n++) {
+                    int idx = ((idx_ref + (n >> 2) - (n_ref >> 2)) % 240 + 240) % 240;
+                    if (fhss_offset(fhss_seq[idx], &off)) break;
+                }
+            }
+            n_slot = n;
+            int64_t t_start = t_ref + ((int64_t)(n - n_ref) * (int64_t)P) - (int64_t)(target / SPS);
+            elrs_wait_until(t_start);
+            cfg.search_lo = target - (int)(40 * SPS);
+            cfg.search_hi = target + (int)(40 * SPS);
+        }
+        unsigned el;
+        int64_t t0 = esp_timer_get_time();
+        w_wait += t0 - tw0;
+        unsigned ncap = locked ? NLOCK : 16380;
+        if (!ELRS_ACQ(ncap, &el)) continue;
+        pack_iq8(ncap);
+        caps++;
+        int64_t ta = esp_timer_get_time(); w_acq += ta - t0;
+        const int8_t *iq = (const int8_t *)ELRS_SAMPLES;
+        elrs_lora_decode_t d[1];
+        float obs_off = 0; bool got = false;
+        if (locked) {
+            int nd = elrs_lora_decode_channel(iq, ncap, off, &cfg, d, 1, NULL);
+            got = nd == 1 && d[0].have_payload && d[0].parity_ok == d[0].parity_total && d[0].parity_total > 0;
+            obs_off = off;
+        } else {
+            float pwr[16], noise;
+            elrs_lora_band_power(iq, 16380, offs, nch, pwr, &noise);
+            for (int c = 0; c < nch && !got; c++) {
+                if (pwr[c] < 4 * noise) continue;   /* ~6 dB: the demodulator works to ~0 dB SNR */
+                if ((c > 0 && pwr[c - 1] > pwr[c]) || (c + 1 < nch && pwr[c + 1] > pwr[c])) continue;
+                int nd = elrs_lora_decode_channel(iq, 16380, offs[c], &cfg, d, 1, NULL);
+                got = nd == 1 && d[0].have_payload && d[0].parity_ok == d[0].parity_total && d[0].parity_total > 0;
+                obs_off = offs[c];
+            }
+        }
+        w_dec += esp_timer_get_time() - ta;
+        if (!got) { if (locked) misses++; if ((k & 15) == 15) vTaskDelay(1); continue; }
+        int init = elrs_ota4_solve_init(d[0].payload);
+        if (init < 0 || (unsigned)(init >> 8) != crc_hi) { if (locked) misses++; continue; }
+        int64_t t_sfd = t0 + (int64_t)(d[0].t_sfd / SPS);
+        int type = d[0].payload[0] & 3;
+        uint8_t n_dec = (type == 2) ? d[0].payload[2] : (uint8_t)((init & 0xFF) ^ u5);
+        if (type == 2) syncs++;
+        if (!phase) {                         /* first packet: time and nonce reference */
+            phase = true; t_ref = t_sfd; n_ref = n_dec; ncand = 240;
+            for (int i = 0; i < 240; i++) cand[i] = 1;
+        }
+        /* absolute slot number of this packet: nearest to the time estimate, consistent with nonce mod 256 */
+        int32_t est = n_ref + elrs_slots(t_sfd - t_ref, (int64_t)P);
+        int32_t dlt = (int32_t)((uint8_t)(n_dec - (uint8_t)est));
+        if (dlt > 128) dlt -= 256;
+        int32_t n_abs = est + dlt;
+        if (locked && n_abs != n_slot) { nonce_err++; continue; }
+        if (!locked) {
+            acq_pkts++;
+            if (type == 2) {                  /* SYNC gives the index directly */
+                int K = ((d[0].payload[1] - ((n_abs >> 2) - (n_ref >> 2))) % 240 + 240) % 240;
+                for (int i = 0; i < 240; i++) cand[i] = (i == K);
+            } else {
+                for (int K = 0; K < 240; K++) {
+                    if (!cand[K]) continue;
+                    int idx = ((K + (n_abs >> 2) - (n_ref >> 2)) % 240 + 240) % 240;
+                    float po;
+                    if (!fhss_offset(fhss_seq[idx], &po) || fabsf(po - obs_off) > 0.6e6f) cand[K] = 0;
+                }
+            }
+            ncand = 0; int K1 = -1;
+            for (int i = 0; i < 240; i++) if (cand[i]) { ncand++; K1 = i; }
+            if (ncand == 0) { phase = false; continue; }      /* inconsistent: start over */
+            if (ncand == 1) {
+                locked = true; idx_ref = K1; lock_t = t_sfd;
+                ELRS_REPLY("LOCK idx_ref=%d after %u packets t=%lld\n", K1, acq_pkts, (long long)(t_sfd - start));
+            }
+        }
+        /* PLL on the reference time */
+        int64_t pred = t_ref + ((int64_t)(n_abs - n_ref) * (int64_t)P);
+        t_ref += (t_sfd - pred) / 2;
+        if (!locked) continue;
+        valid++;
+        if (last_t) { uint64_t g = t_sfd - last_t; gap_sum += g; ngap++; if (g > gap_max) gap_max = g; }
+        last_t = t_sfd;
+        if (valid <= 10 || (valid % 100) == 0) {
+            uint16_t ch[4]; elrs_ota4_channels(d[0].payload, ch);
+            ELRS_REPLY("PKT n=%ld hop_ch=%u ch10=%u,%u,%u,%u t=%lld\n", (long)n_abs,
+                  fhss_seq[((idx_ref + (n_abs >> 2) - (n_ref >> 2)) % 240 + 240) % 240], ch[0], ch[1], ch[2], ch[3],
+                  (long long)(t_sfd - start));
+        }
+        if ((k & 15) == 15) vTaskDelay(1);
+    }
+    int64_t wall = esp_timer_get_time() - start;
+    int64_t lw = lock_t ? esp_timer_get_time() - lock_t : 0;
+    ELRS_REPLY("ELRSFDONE caps=%u wall_us=%lld locked_us=%lld valid=%u rate_x100=%u misses=%u nonce_err=%u syncs=%u\n",
+          caps, (long long)wall, (long long)lw, valid, (unsigned)(valid * 100000000ull / (lw ? lw : 1)), misses, nonce_err, syncs);
+    ELRS_REPLY("ELRSFPROF wait_us=%llu acq_us=%llu decode_us=%llu\n", w_wait, w_acq, w_dec);
+    ELRS_REPLY("ELRSFGAPS gap_avg_us=%llu gap_max_us=%llu acq_pkts=%u\n", ngap ? gap_sum / ngap : 0, gap_max, acq_pkts);
+    return true;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Dual-core FHSS tracking: "ELRSD <captures> <uid hex>".
+ * Core 0 (this task): picks the next receivable slot, captures, packs and copies into a free
+ * buffer. Core 1 (worker): decodes, checks nonce, runs acquisition and the timing PLL.
+ * ------------------------------------------------------------------------------------------- */
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+typedef struct { int buf; int late; bool whole; int64_t t0; int32_t n_slot; float off; unsigned ncap; bool locked; bool ring; int exp_idx;
+                 bool split; int ny; int rssi, snr_q4, latency; const int8_t *raw; } elrs_job_t;
+/* split jobs: core 0 has already channelised the burst into chbuf[buf] (ny samples); core 1 only searches/demods.
+   raw jobs: the worker reads the capture bank directly (core 0 waits for it). */
+static void *chbuf[2]; static bool chbuf_heap, dual_buf_heap;   /* split: stage-1 int16 buffers (core 0 -> core 1) */
+static void *chwork; static bool chwork_heap;                    /* core 1's channel buffer for stages 2+3 */
+#define ELRS_S1_BYTES ((16380u / 4u + 16u) * 4u)
+static int elrs_core_id(void) { return (int)xPortGetCoreID(); }
+typedef struct {
+    portMUX_TYPE mux;
+    volatile bool phase, locked, stop;
+    volatile int64_t t_ref; volatile int32_t n_ref; volatile int idx_ref;
+    uint8_t cand[240];
+    uint8_t u5; unsigned crc_hi;
+    volatile unsigned valid, misses, nonce_err, acq_pkts, done_jobs;
+    volatile int64_t last_t, lock_t, start; volatile uint64_t gap_sum, gap_max; volatile unsigned ngap;
+    volatile uint64_t busy_us;
+    volatile unsigned dbg_got, dbg_crc, dbg_reset, dbg_cand_min;
+    volatile unsigned hist[26];   /* gap histogram, 10 ms bins, last = >=250 ms */
+    bool r250; unsigned base;     /* 250 Hz mode (SF6, timed decode); CRC init base = OtaCrcInitializer */
+    volatile int nonce_stage;     /* 250 Hz acquisition: 0 none, 1 provisional, 2 confirmed */
+    volatile unsigned fail_run, tailfix, sfd_hits, res_n; volatile uint64_t res_abs; volatile int64_t res_max;
+    volatile uint16_t last_ch[4]; volatile uint8_t last_sw; volatile unsigned retimes;
+    bool hop;                      /* follow the hops: fast PLL retune per slot (needs ELRS_TUNE_FAST) */
+    bool ring;                     /* whole-packet ring captures when locked (needs ELRS_RING) */
+    volatile unsigned ring_caps, ring_fail, par_full, par_bits_ok, par_bits;
+} elrs_dual_t;
+static elrs_dual_t dual;
+static int8_t *dual_buf[2];
+static int8_t *dual_hi; static unsigned dual_split = 16380;
+static QueueHandle_t dual_jobs, dual_free;
+static float dual_offs[16]; static int dual_nch;
+
+#define R250_AIM_US 216.6f   /* capture start after SFD start: 2.25 SFD + 0.5 symbol (78.77 us) */
+#define R250_TFIX   (-64 + (j.locked ? (int)(clean_early*SPS) : 0))   /* TXEARLY applies to locked captures only */    /* expected first fixed upchirp index at that aim (1.625 MS/s) */
+#define R250_WIN_NARROW 24   /* +-15 us first-pass timing window */
+#define ELRS_RING_LEAD_US 150 /* ring capture starts this long before the predicted SFD */
+#ifndef ELRS_PLAN_MARGIN_US
+#define ELRS_PLAN_MARGIN_US 150   /* earliest slot = now + this (retune + wait setup); was 400 */
+#endif
+#include "combo.h"
+#include "clean_whole.h"
+#include "clean_cmd.h"
+static int clean_ny;
+// Recorded channel signal (int16 I/Q, 1.625 MS/s) with what the decoder made of it. For local analysis only.
+static void clean_send(int ok, const elrs_job_t *j, const elrs_lora_decode_t *d) {
+    if (clean_dump<=0 || !j->split) return;
+    char h[200];
+    const int n=snprintf(h,sizeof h,"TXREC ok=%d slot=%d ch=%d rssi=%d ny=%d expect=%u tsfd=%d kfix=%d nsym=%d score100=%d late=%d lat=%d\n",ok,(int)j->n_slot,
+        combo_channel(j->n_slot,dual.n_ref,dual.idx_ref),j->rssi,clean_ny,(unsigned)((dual.base^(unsigned)(j->n_slot&255))&0x3fff),d->t_sfd,d->kfix,d->nsym,(int)(d->score*100),j->late,j->latency);
+    burst_serial_send(h,n);
+    burst_serial_send(j->whole ? (const void *)WHOLE_Q : (const void *)ELRS_Q16CH_ADDR,clean_ny*4);
+    clean_dump--;
+}
+static void dual_worker(void *arg) {
+    (void)arg;
+    elrs_lora_cfg_t cfg = {5, 6, 8, false, 0, 0, false};
+    if (dual.r250) { cfg.sf = 6; cfg.cr = 8; }
+    const float SPS = 1.625f, P = dual.r250 ? 4000.0f : 2000.0f;
+    const int target = (int)(100 * SPS);
+    elrs_job_t j;
+    for (;;) {
+        clean_worker_busy = 0;
+        while (xQueuePeek(dual_jobs, &j, portMAX_DELAY) != pdTRUE) {}
+        clean_worker_busy = 1;
+        if (xQueueReceive(dual_jobs, &j, 0) != pdTRUE) continue;
+        if (j.buf < 0) break;
+        int64_t tb = esp_timer_get_time();
+        const int8_t *iq = j.raw ? j.raw : dual_buf[j.buf];
+        elrs_lora_decode_t d[1];
+        bool got = false, sfd_only_hit = false; float obs_off = 0;
+        uint16_t expect = (uint16_t)((dual.base ^ (unsigned)(j.n_slot & 0xFF)) & 0x3FFF);
+        if (dual.r250 && j.locked && j.ring) {
+            /* whole packet in the window: SFD search near the predicted index, all LI parity must pass */
+            cfg.search_lo = j.exp_idx - (int)(40 * SPS); cfg.search_hi = j.exp_idx + (int)(40 * SPS);
+            int nd = elrs_lora_decode_channel(iq, j.ncap, j.off, &cfg, d, 1, NULL);
+            cfg.search_lo = cfg.search_hi = 0;
+            if (nd == 1 && d[0].have_payload && d[0].parity_total > 0) {
+                dual.par_bits += d[0].parity_total; dual.par_bits_ok += d[0].parity_ok;
+                int ini = elrs_ota4_solve_init(d[0].payload);
+                bool crc = ini == (int)expect || ((d[0].payload[0] & 3) == 2 && ini >= 0 && (unsigned)(ini >> 8) == dual.crc_hi);
+                got = crc && d[0].parity_ok == d[0].parity_total;
+                if (got) dual.par_full++;
+            }
+            obs_off = j.off;
+        } else if (dual.r250) {
+            if (j.locked) {
+                /* narrow window first (the PLL predicts to ~6 us), full window only if that fails */
+#if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
+#ifdef ELRS_Q16CH_ADDR
+                /* SIMD fork: int16 channel buffer, int16 SIMD FFT search */
+                const int16_t *const qch = j.whole ? (const int16_t *)WHOLE_Q : (const int16_t *)ELRS_Q16CH_ADDR;
+                int nyc = j.whole ? whole_finish() : j.split ? elrs_lora_stage23_auto((const int16_t *)chbuf[j.buf], j.ny, (int16_t *)ELRS_Q16CH_ADDR, chwork) : 0;
+                if (j.split && !j.whole) { int fb = j.buf; xQueueSend(dual_free, &fb, 0); j.buf = -2; }
+                clean_ny = nyc;
+                if (j.split) clean_disturb(j.whole ? WHOLE_Q : (int16_t *)ELRS_Q16CH_ADDR, nyc);
+                clean_time(8, (int)(esp_timer_get_time()-tb));
+                soft_store = j.whole ? (int32_t *)WHOLE_SPEC : NULL; soft_n = 0;
+                const int tfix = R250_TFIX - (clean_exact ? (int)(j.late*SPS) : 0);
+                int nd = j.split ? elrs_lora_decode_timed_q16(qch, nyc, j.off, &cfg, tfix, R250_WIN_NARROW, d)
+                                 : elrs_lora_decode_timed(iq, j.ncap, j.off, &cfg, R250_TFIX, R250_WIN_NARROW, d, NULL);
+#else
+                int nyc = j.split ? elrs_lora_stage23((const int16_t *)chbuf[j.buf], j.ny, chwork) : 0;
+                if (j.split) { int fb = j.buf; xQueueSend(dual_free, &fb, 0); j.buf = -2; }   /* stage-1 buffer free early */
+                int nd = j.split ? elrs_lora_decode_timed_ch(chwork, nyc, j.off, &cfg, R250_TFIX, R250_WIN_NARROW, d)
+                                 : elrs_lora_decode_timed(iq, j.ncap, j.off, &cfg, R250_TFIX, R250_WIN_NARROW, d, NULL);
+#endif
+#else
+                int nd = elrs_lora_decode_timed(iq, j.ncap, j.off, &cfg, R250_TFIX, R250_WIN_NARROW, d, NULL);
+#endif
+                for (int pass = 0; pass < 2; pass++) {
+                    if (nd == 1 && !d[0].have_payload && elrs_ota4_fix_tail(d[0].payload, d[0].miss_bits, expect)) {
+                        d[0].have_payload = true; dual.tailfix++;
+                    }
+                    if (nd == 1 && d[0].have_payload) {
+                        int ini = elrs_ota4_solve_init(d[0].payload);
+                        /* data packets: full 14-bit check with the predicted nonce; SYNC packets use a seed without it */
+                        got = ini == (int)expect || ((d[0].payload[0] & 3) == 2 && ini >= 0 && (j.locked && clean_sync14 ? ini == (int)dual.base : (unsigned)(ini >> 8) == dual.crc_hi));
+                        if (!got) { clean_shadow(ini, expect, 0); clean_shadow_sync(d[0].payload[0], ini, dual.crc_hi); }
+                    } else got = false;
+                    if (got) clean_plain_time = tb;
+                    /* only while ordinary packets keep arriving, so noise cannot become control data after a lost link */
+                    else if (!pass && nd == 1 && clean_fix && tb - clean_plain_time < 100000) {
+                        elrs_lora_decode_t f = d[0];
+                        clean_fix_tries++;
+                        if (j.whole) {
+                            clean_soft_tries++;
+                            for (int q = 0; q < 4; q++) elrs_list_ref[q] = dual.last_ch[q];
+                            elrs_list_ref_ok = dual.last_t && (int64_t)(esp_timer_get_time() - (int64_t)dual.last_t) < 100000;
+                            if (elrs_lora_soft_fix(qch, nyc, &cfg, expect, &f)) { d[0] = f; got = true; clean_softs++; clean_plain_time = tb; }
+                            else { clean_shadow(elrs_ota4_solve_init(f.payload), expect, 1); f = d[0]; }
+                        }
+                        if (!got && !j.whole && elrs_lora_weak_fix(&cfg, expect, &f)) { d[0] = f; got = true; clean_fixed++; }
+                    }
+                    if (got || pass || (j.whole && tb - clean_plain_time < 20000)) break;
+#if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
+#ifdef ELRS_Q16CH_ADDR
+                    nd = j.split ? elrs_lora_decode_timed_q16(qch, nyc, j.off, &cfg, tfix, 72, d)
+#else
+                    nd = j.split ? elrs_lora_decode_timed_ch(chwork, nyc, j.off, &cfg, R250_TFIX, 72, d)
+#endif
+                                 : elrs_lora_retime(j.off, &cfg, R250_TFIX, 72, d);
+#else
+                    nd = elrs_lora_retime(j.off, &cfg, R250_TFIX, 72, d);
+#endif
+                    dual.retimes++;
+                }
+                obs_off = j.off;
+            } else {
+                float pwr[16], noise;
+                elrs_lora_band_power(iq, j.ncap, dual_offs, dual_nch, pwr, &noise);
+                clean_aq[0]++; if (dual.phase) clean_aq[1]++;
+                for (int c = 0; c < dual_nch && !got && !sfd_only_hit; c++) {
+                    if (pwr[c] < 4 * noise) continue;
+                    if ((c > 0 && pwr[c - 1] > pwr[c]) || (c + 1 < dual_nch && pwr[c + 1] > pwr[c])) continue;
+                    if (dual.phase) {
+                        int nd = elrs_lora_decode_timed(iq, j.ncap, dual_offs[c], &cfg, R250_TFIX, 72, d, NULL);
+                        got = nd == 1 && d[0].have_payload;
+                        clean_aq[2]++; if (nd == 1) clean_aq[3]++; if (got) clean_aq[4]++;
+                    } else {
+                        cfg.sfd_only = true; cfg.search_lo = cfg.search_hi = 0;
+                        int nd = elrs_lora_decode_channel(iq, j.ncap, dual_offs[c], &cfg, d, 1, NULL);
+                        cfg.sfd_only = false;
+                        sfd_only_hit = nd == 1;
+                    }
+                    obs_off = dual_offs[c];
+                }
+            }
+        } else if (j.locked) {
+            cfg.search_lo = target - (int)(40 * SPS); cfg.search_hi = target + (int)(40 * SPS);
+            int nd = elrs_lora_decode_channel(iq, j.ncap, j.off, &cfg, d, 1, NULL);
+            got = nd == 1 && d[0].have_payload && d[0].parity_ok == d[0].parity_total && d[0].parity_total > 0;
+            obs_off = j.off;
+        } else {
+            if (dual.phase) { cfg.search_lo = target - (int)(40 * SPS); cfg.search_hi = target + (int)(40 * SPS); }
+            else cfg.search_lo = cfg.search_hi = 0;
+            float pwr[16], noise;
+            elrs_lora_band_power(iq, j.ncap, dual_offs, dual_nch, pwr, &noise);
+            for (int c = 0; c < dual_nch && !got; c++) {
+                if (pwr[c] < 4 * noise) continue;   /* ~6 dB: the demodulator works to ~0 dB SNR */
+                if ((c > 0 && pwr[c - 1] > pwr[c]) || (c + 1 < dual_nch && pwr[c + 1] > pwr[c])) continue;
+                int nd = elrs_lora_decode_channel(iq, j.ncap, dual_offs[c], &cfg, d, 1, NULL);
+                got = nd == 1 && d[0].have_payload && d[0].parity_ok == d[0].parity_total && d[0].parity_total > 0;
+                obs_off = dual_offs[c];
+            }
+        }
+        if (sfd_only_hit) {           /* 250 Hz: timing only, nonce comes from the next timed decode */
+            portENTER_CRITICAL(&dual.mux);
+            dual.phase = true; dual.t_ref = j.t0 + (int64_t)(d[0].t_sfd / SPS); dual.n_ref = 0;
+            dual.nonce_stage = 0; dual.fail_run = 0; dual.sfd_hits++;
+            portEXIT_CRITICAL(&dual.mux);
+        }
+        if (j.locked) clean_time(7, (int)(esp_timer_get_time()-tb));
+        if (got) dual.dbg_got++;
+        int init = got ? elrs_ota4_solve_init(d[0].payload) : -1;
+        if (got && (init < 0 || (unsigned)(init >> 8) != dual.crc_hi)) got = false;
+        if (got) dual.dbg_crc++;
+        if (!got) {
+            if (j.locked) { dual.misses++; clean_send(0,&j,&d[0]); clean_late(1,j.late); clean_count(1,combo_channel(j.n_slot,dual.n_ref,dual.idx_ref),j.rssi); }
+            if (dual.r250 && !sfd_only_hit && dual.phase) {
+                /* lost: re-acquire after a run of failures (unlocked) or 1 s of failures (locked) */
+                if (++dual.fail_run > (dual.locked ? 250u : (unsigned)clean_acq_fails)) {
+                    portENTER_CRITICAL(&dual.mux);
+                    combo.rx = (history_t){0}; dual.phase = false; dual.locked = false; dual.nonce_stage = 0; dual.fail_run = 0; dual.dbg_reset++;
+                    portEXIT_CRITICAL(&dual.mux);
+                }
+            }
+        } else {
+            dual.fail_run = 0;
+            int64_t t_sfd = j.t0 + (int64_t)(d[0].t_sfd / SPS);
+            int type = d[0].payload[0] & 3;
+            uint8_t n_dec = (type == 2) ? d[0].payload[2] : (uint8_t)((init & 0xFF) ^ dual.u5);
+            portENTER_CRITICAL(&dual.mux);
+            if (!dual.phase) {
+                dual.phase = true; dual.t_ref = t_sfd; dual.n_ref = n_dec;
+                for (int i = 0; i < 240; i++) dual.cand[i] = 1;
+            }
+            int32_t est = dual.n_ref + elrs_slots(t_sfd - dual.t_ref, (int64_t)P);
+            int32_t dlt = (int32_t)((uint8_t)(n_dec - (uint8_t)est));
+            if (dlt > 128) dlt -= 256;
+            bool ok = true;
+            if (dual.r250 && dual.nonce_stage < 2) {
+                /* the CRC init check is only 6 bits before the nonce is known: confirm the nonce with a
+                   second decode whose nonce matches the timing prediction exactly */
+                if (clean_synclock && type == 2 && init == (int)dual.base) {   /* full-seed SYNC: nonce and hop index are in it */
+                    dual.n_ref = n_dec; dual.t_ref = t_sfd; dual.nonce_stage = 2; clean_synclocks++;
+                    for (int i = 0; i < 240; i++) dual.cand[i] = 1;
+                } else if (dual.nonce_stage == 1 && dlt == 0) {
+                    dual.nonce_stage = 2;
+                    for (int i = 0; i < 240; i++) dual.cand[i] = 1;
+                } else {
+                    dual.n_ref = n_dec; dual.t_ref = t_sfd;
+                    dual.nonce_stage = 1; ok = false;
+                }
+                est = dual.n_ref + elrs_slots(t_sfd - dual.t_ref, (int64_t)P);
+                dlt = (int32_t)((uint8_t)(n_dec - (uint8_t)est)); if (dlt > 128) dlt -= 256;
+            } else if (dual.r250 && !j.locked && dlt != 0) ok = false;
+            int32_t n_abs = est + dlt;
+            if (j.locked && n_abs != j.n_slot) { dual.nonce_err++; ok = false; }
+            if (ok && !dual.locked) {
+                dual.acq_pkts++;
+                if (type == 2) {
+                    int K = ((d[0].payload[1] - ((n_abs >> 2) - (dual.n_ref >> 2))) % 240 + 240) % 240;
+                    for (int i = 0; i < 240; i++) dual.cand[i] = (i == K);
+                } else {
+                    for (int K = 0; K < 240; K++) {
+                        if (!dual.cand[K]) continue;
+                        int idx = ((K + (n_abs >> 2) - (dual.n_ref >> 2)) % 240 + 240) % 240;
+                        float po;
+                        if (!fhss_offset(fhss_seq[idx], &po) || fabsf(po - obs_off) > 0.6e6f) dual.cand[K] = 0;
+                    }
+                }
+                int nc = 0, K1 = -1;
+                for (int i = 0; i < 240; i++) if (dual.cand[i]) { nc++; K1 = i; }
+                if (nc == 0) { dual.phase = false; ok = false; dual.dbg_reset++; }
+                else if (nc == 1) { dual.locked = true; dual.idx_ref = K1; dual.lock_t = t_sfd; }
+            }
+            if (ok) {
+                int64_t pred = dual.t_ref + ((int64_t)(n_abs - dual.n_ref) * (int64_t)P);
+                if (j.locked) {
+                    int64_t e = t_sfd - pred; if (e < 0) e = -e;
+                    dual.res_abs += (uint64_t)e; dual.res_n++; if (e > dual.res_max) dual.res_max = e;
+                }
+                dual.t_ref += (t_sfd - pred) / 2;
+                if (dual.locked && j.locked) {
+                    dual.valid++; if (dual.valid%8==0) clean_send(1,&j,&d[0]);
+                    if (type == 2) { clean_sync_ok++; if (init == (int)dual.base) clean_sync_full++; }
+                    clean_late(0,j.late); clean_count(0,combo_channel(j.n_slot,dual.n_ref,dual.idx_ref),j.rssi);
+                    if (combo.active) {
+                        int expected_index = (dual.idx_ref + (n_abs >> 2) - (dual.n_ref >> 2)) % 240;
+                        combo_record(d[0].payload,n_abs,t_sfd,expected_index,
+                                     j.rssi,j.snr_q4,j.latency,!d[0].miss_bits);
+                    }
+                    if ((d[0].payload[0] & 3) == 0) {
+                        uint16_t ch[4]; elrs_ota4_channels(d[0].payload, ch);
+                        for (int q = 0; q < 4; q++) dual.last_ch[q] = ch[q];
+                        dual.last_sw = d[0].payload[6];
+                    }
+                    if (dual.last_t) {
+                        uint64_t g = t_sfd - dual.last_t; dual.gap_sum += g; dual.ngap++;
+                        if (g > dual.gap_max) dual.gap_max = g;
+                        unsigned hb = (unsigned)(g / 10000); dual.hist[hb > 25 ? 25 : hb]++;
+                    }
+                    dual.last_t = t_sfd;
+                }
+            }
+            portEXIT_CRITICAL(&dual.mux);
+        }
+        dual.busy_us += esp_timer_get_time() - tb;
+#if CONFIG_FREERTOS_NUMBER_OF_CORES < 2
+        if ((dual.done_jobs & 7) == 7) vTaskDelay(1);   /* let IDLE feed the task watchdog */
+#endif
+        dual.done_jobs++;
+        if (j.whole) { int b = 1; xQueueSend(dual_free, &b, portMAX_DELAY); }
+        if (j.buf >= 0) { int b = j.buf; xQueueSend(dual_free, &b, portMAX_DELAY); }
+    }
+    vTaskDelete(NULL);
+}
+
+/* autorun: standalone receiver started at boot. Stops when a byte arrives on the UART (bench tools take
+   over); if no lock within 60 s of start it restarts into Wi-Fi setup, like an ELRS receiver. */
+#include "driver/uart.h"
+#ifndef ELRS_SERIAL_PENDING   /* default: UART0 driver (classic ESP32) */
+static inline bool elrs_uart_pending(void) { size_t n = 0; uart_get_buffered_data_len(UART_NUM_0, &n); return n > 0; }
+#define ELRS_SERIAL_PENDING() elrs_uart_pending()
+#endif
+#define ELRS_AUTO_SETUP_US 60000000LL
+static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool autorun);
+static bool elrs_req_hop, elrs_req_ring;
+/* Packet-rate cap (0 = as fast as possible): the receiver skips slots to stay at or below it, leaving CPU on both
+   cores for other work (e.g. a vehicle control loop). Stored in NVS ("elrs"/"cap"); serial: ELRSCAP <pps> / ELRSCAP? */
+static unsigned elrs_cap_pps;
+static void elrs_cap_load(void) {
+    nvs_handle_t h; uint16_t v = 0;
+    if (nvs_open("elrs", NVS_READONLY, &h) == ESP_OK) { nvs_get_u16(h, "cap", &v); nvs_close(h); }
+    elrs_cap_pps = v;
+}
+static bool elrs_cap_command(const char *line) {
+    unsigned v;
+    if (!strcmp(line, "ELRSCAP?")) { elrs_cap_load(); ELRS_REPLY("ELRSCAP %u\n", elrs_cap_pps); return true; }
+    if (sscanf(line, "ELRSCAP %u", &v) == 1 && v <= 250) {
+        nvs_handle_t h;
+        if (nvs_open("elrs", NVS_READWRITE, &h) == ESP_OK) { nvs_set_u16(h, "cap", (uint16_t)v); nvs_commit(h); nvs_close(h); }
+        elrs_cap_pps = v; ELRS_REPLY("OK cap=%u pps (0 = unlimited)\n", v); return true;
+    }
+    return false;
+}
+#ifdef ELRS_TUNE_FAST
+static unsigned elrs_tuned_mhz;
+#endif
+static bool elrs_dual_command(const char *line) {
+    unsigned count, uid, rate = 500; char us[16], mode[8] = "";
+    if (elrs_cap_command(line)) return true;
+    if (strncmp(line, "ELRSD ", 6) || sscanf(line, "ELRSD %u %15s %u %7s", &count, us, &rate, mode) < 2) return false;
+    elrs_req_hop = !strcmp(mode, "hop") || !strcmp(mode, "ring");
+    elrs_req_ring = !strcmp(mode, "ring");
+    if (!strcmp(us, "nvs")) {
+        uint8_t u[6];
+        if (!elrs_uid_load(u)) { ELRS_REPLY("ERR no binding stored (BIND <phrase> or Wi-Fi SETUP)\n"); return true; }
+        uid = ((unsigned)u[2] << 24) | ((unsigned)u[3] << 16) | ((unsigned)u[4] << 8) | u[5];
+    } else if (sscanf(us, "%x", &uid) != 1) return false;
+    elrs_dual_run(count, uid, rate, false);
+    return true;
+}
+static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool autorun) {
+    uint8_t u2 = uid >> 24, u3 = uid >> 16, u4 = uid >> 8, u5 = uid;
+    fhss_build(((uint32_t)u2 << 24) | ((uint32_t)u3 << 16) | ((uint32_t)u4 << 8) | (uint8_t)(u5 ^ 4));
+    memset((void *)&dual, 0, sizeof dual);
+    portMUX_INITIALIZE(&dual.mux);
+    dual.u5 = u5; dual.crc_hi = ((((unsigned)u4 << 8) | u5) ^ 0x0400u) >> 8 & 0x3F;
+    dual.base = ((((unsigned)u4 << 8) | u5) ^ 0x0400u) & 0x3FFF;
+    dual.r250 = rate == 250;
+#ifdef ELRS_TUNE_FAST
+    dual.hop = elrs_req_hop && dual.r250; elrs_tuned_mhz = frequency_mhz;
+#ifdef ELRS_RING
+    dual.ring = elrs_req_ring && dual.hop;
+#else
+    if (elrs_req_ring) ELRS_REPLY("NOTE ring mode needs the PSRAM ring build; running burst\n");
+#endif
+#else
+    if (elrs_req_hop) ELRS_REPLY("NOTE hop mode needs ELRS_TUNE_FAST on this target; running fixed\n");
+#endif
+    elrs_req_hop = false; elrs_req_ring = false;
+    dual_nch = 0;
+    for (int i = 0; i < 80 && dual_nch < 16; i++) {
+        float d = 2400.4f + i - (float)frequency_mhz;
+        if (d > -7.45f && d < 7.45f) dual_offs[dual_nch++] = d * 1e6f;
+    }
+    elrs_lora_now_us = elrs_now;
+#if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
+    const bool split_mode = dual.r250 && !dual.ring;
+    elrs_lora_core_id = elrs_core_id;
+#else
+    const bool split_mode = false;
+#endif
+    if (split_mode) {
+        /* two channelised buffers instead of raw copies: core 0 filters, core 1 searches */
+#ifdef ELRS_CHBUFS_ADDR
+        /* stage-1 buffers in one SRAM block, core 1's channel buffer in another */
+        chbuf[0] = (void *)ELRS_CHBUFS_ADDR; chbuf[1] = (void *)(ELRS_CHBUFS_ADDR + 0x5000u); chbuf_heap = false;
+        chwork = (void *)ELRS_CHBUF2_ADDR; chwork_heap = false;
+#else
+#ifdef ELRS_PSRAM_BUFS
+        const uint32_t caps_ch = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+#else
+        const uint32_t caps_ch = MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL;
+#endif
+        if (dual_buf_heap) { heap_caps_free(dual_buf[0]); if (dual_hi) heap_caps_free(dual_hi); dual_buf[0] = dual_hi = NULL; dual_buf_heap = false; }
+        chbuf[0] = heap_caps_malloc(ELRS_S1_BYTES, caps_ch);
+        chbuf[1] = heap_caps_malloc(ELRS_S1_BYTES, caps_ch);
+        chwork = heap_caps_malloc(elrs_lora_ch_bytes(), caps_ch);
+        chbuf_heap = chwork_heap = true;
+        if (!chbuf[0] || !chbuf[1] || !chwork) {
+            if (chwork) heap_caps_free(chwork);
+            chwork = NULL; chwork_heap = false;
+            ELRS_REPLY("ERR nomem chbuf free=%u\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT));
+            if (chbuf[0]) heap_caps_free(chbuf[0]);
+            if (chbuf[1]) heap_caps_free(chbuf[1]);
+            chbuf[0] = chbuf[1] = NULL; chbuf_heap = false;
+            return;
+        }
+#endif
+    }
+#ifdef ELRS_PSRAM_BUFS
+    if (!split_mode && !dual_buf[0]) {
+        dual_buf[0] = heap_caps_malloc(2 * ELRS_JOB_SAMPLES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        dual_buf[1] = heap_caps_malloc(2 * ELRS_JOB_SAMPLES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        dual_split = ELRS_JOB_SAMPLES;
+    }
+#endif
+#ifdef ELRS_WORKBUF
+    if (!split_mode && !dual_buf[0]) { dual_buf[0] = (int8_t *)ELRS_WORKBUF; dual_split = 16380; }   /* platform SRAM bank */
+#ifdef ELRS_WORKBUF2
+    dual_buf[1] = (int8_t *)ELRS_WORKBUF2;   /* second buffer: capture the next slot while the last one decodes */
+#endif
+#endif
+    if (!split_mode && !dual_buf[0]) {
+        dual_buf_heap = true;
+        /* one heap buffer for the worker; the reserved capture bank is the other half of the pipeline */
+        /* largest block may be < 32760 bytes: second piece holds the tail, the decoder reads across */
+        unsigned big = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL) & ~3u;
+        unsigned lo = big >= 2 * 16380 ? 2 * 16380 : big;
+        dual_buf[0] = heap_caps_malloc(lo, MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
+        dual_split = lo / 2;
+        if (dual_buf[0] && dual_split < 16380) {
+            dual_hi = heap_caps_malloc(2 * (16380 - dual_split), MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
+            if (!dual_hi) { heap_caps_free(dual_buf[0]); dual_buf[0] = NULL; }
+        }
+        if (!dual_buf[0]) {
+            ELRS_REPLY("ERR nomem largest=%u free=%u\n", (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL),
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT));
+            return;
+        }
+    }
+    if (!dual_jobs) { dual_jobs = xQueueCreate(2, sizeof(elrs_job_t)); dual_free = xQueueCreate(2, sizeof(int)); }
+    const int nbuf = split_mode ? 2 : (dual_buf[1] && dual_split >= 16380) ? 2 : 1;
+#if CONFIG_FREERTOS_NUMBER_OF_CORES < 2
+    ELRS_REPLY("NOTE single-core FreeRTOS build: worker runs on core 0\n");
+#endif
+    elrs_lora_set_split(!split_mode && dual_split < 16380 ? dual_hi : NULL, (int)dual_split);
+    ELRS_REPLY("NOTE pipeline=%s buffers=%d\n", split_mode ? "split(core0 DDC, core1 search)" : "raw", split_mode ? 2 : 0);
+    xQueueReset(dual_jobs); xQueueReset(dual_free);
+    for (int b0 = 0; b0 < nbuf; b0++) xQueueSend(dual_free, &b0, 0);
+    ELRS_REPLY("NOTE buffers=%d\n", nbuf);
+    TaskHandle_t worker;
+#if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
+    xTaskCreatePinnedToCore(dual_worker, "elrs_dec", 6144, NULL, 5, &worker, 1);
+#else
+    /* single core: the capture loop must not be preempted while it waits for a slot, so it runs above
+       the decoder; the decoder runs whenever the capture loop blocks on the buffer queue */
+    UBaseType_t main_prio = uxTaskPriorityGet(NULL);
+    vTaskPrioritySet(NULL, 4);
+    xTaskCreatePinnedToCore(dual_worker, "elrs_dec", 6144, NULL, 3, &worker, 0);
+#endif
+    const float SPS = 1.625f, P = dual.r250 ? 4000.0f : 2000.0f;
+    const int target = (int)(100 * SPS);
+    const unsigned NLOCK = dual.r250 ? 16380 : 13600;
+    dual.start = esp_timer_get_time();
+    uint64_t w_wait = 0, w_acq = 0; unsigned caps = 0;
+    int32_t last_slot = -1000000;
+    int64_t next_status = dual.start + 1000000; unsigned last_valid = 0;
+    elrs_cap_load();
+    const int64_t cap_us = elrs_cap_pps ? (int64_t)(1000000u / elrs_cap_pps) - (int64_t)(P / 2) : 0;   /* half-slot tolerance */
+    int64_t last_cap_t = 0;
+    if (elrs_cap_pps) ELRS_REPLY("NOTE rate cap %u pps\n", elrs_cap_pps);
+    for (unsigned k = 0; k < count; k++) {
+        int b = 0;
+        int64_t tw0 = esp_timer_get_time();
+        if (combo.active && ELRS_SERIAL_PENDING()) clean_poll();
+        if (combo.active && tw0 >= combo.deadline) break;
+        if (autorun) {
+            if (ELRS_SERIAL_PENDING()) { ELRS_REPLY("AUTO stopped: serial input\n"); break; }
+            if (!dual.lock_t && tw0 - dual.start > ELRS_AUTO_SETUP_US) {
+                ELRS_REPLY("AUTO no link for 60 s: restarting into Wi-Fi setup\n");
+                elrs_set_setup_flag(1); vTaskDelay(20); esp_restart();
+            }
+            if (tw0 >= next_status) {
+                next_status += 1000000;
+                ELRS_REPLY("$ELRS %s pps=%u ch=%u,%u,%u,%u sw=%02x\n", dual.locked ? "LOCK" : "SEARCH", dual.valid - last_valid,
+                      dual.last_ch[0], dual.last_ch[1], dual.last_ch[2], dual.last_ch[3], dual.last_sw);
+                last_valid = dual.valid;
+            }
+        }
+        elrs_job_t j = {.ncap = dual.r250 ? 16380 : 13600};
+#ifdef ELRS_RING
+        if (dual.ring && dual.locked) {
+            /* the ring capture writes straight into the job buffer: take a free one first, then plan the slot */
+            xQueueReceive(dual_free, &b, portMAX_DELAY);
+            portENTER_CRITICAL(&dual.mux);
+            bool lk = dual.locked; int64_t tr = dual.t_ref; int32_t nr = dual.n_ref; int ir = dual.idx_ref;
+            portEXIT_CRITICAL(&dual.mux);
+            if (lk) {
+                int64_t now = esp_timer_get_time();
+                int32_t n = nr + (int32_t)((now + 600 - tr) / (int64_t)P) + 1;
+                if (n <= last_slot && last_slot - n < 8) n = last_slot + 1;
+                int idx = ((ir + (n >> 2) - (nr >> 2)) % 240 + 240) % 240;
+                unsigned tune = 2398u + fhss_seq[idx];
+                ELRS_TUNE_FAST(tune); elrs_tuned_mhz = tune;
+                int64_t t_pred = tr + ((int64_t)(n - nr) * (int64_t)P);          /* predicted SFD start */
+                int64_t t_go = t_pred - ELRS_RING_LEAD_US;
+                if (t_go - esp_timer_get_time() > 50000) { xQueueSend(dual_free, &b, 0); vTaskDelay(1); continue; }
+                elrs_wait_until(t_go);
+                w_wait += esp_timer_get_time() - tw0;
+                int64_t tc = esp_timer_get_time(), ts; unsigned nn;
+                bool ok = elrs_ring_capture(dual_buf[b], ELRS_JOB_SAMPLES, &nn, &ts);
+                w_acq += esp_timer_get_time() - tc;
+                if (!ok) { dual.ring_fail++; xQueueSend(dual_free, &b, 0); continue; }
+                dual.ring_caps++; caps++; last_slot = n;
+                j.buf = b; j.t0 = ts; j.n_slot = n; j.off = 2.4e6f; j.ncap = nn; j.locked = true; j.ring = true;
+                j.exp_idx = (int)((t_pred - ts) * SPS);
+                xQueueSend(dual_jobs, &j, portMAX_DELAY);
+                if ((k & 31) == 31) vTaskDelay(1);
+                continue;
+            }
+            xQueueSend(dual_free, &b, 0);   /* lost lock meanwhile: fall back to the burst path */
+        }
+#endif
+        portENTER_CRITICAL(&dual.mux);
+        bool phase = dual.phase, locked = dual.locked;
+        int64_t t_ref = dual.t_ref; int32_t n_ref = dual.n_ref; int idx_ref = dual.idx_ref;
+        portEXIT_CRITICAL(&dual.mux);
+        if (combo.active && locked && combo_slot(t_ref, n_ref, idx_ref)) { elrs_tuned_mhz = 0; continue; }
+        if (phase) {
+            int64_t now = esp_timer_get_time();
+            clean_t_plan = now;
+            int32_t n = n_ref + (int32_t)((now + ELRS_PLAN_MARGIN_US - t_ref) / (int64_t)P) + 1;
+            /* the worker may rebase n_ref (re-acquisition): only keep slots monotonic within a few slots */
+            if (n <= last_slot && last_slot - n < 8) n = last_slot + 1;
+            float off = 0;
+            if (locked && dual.hop) {
+#ifdef ELRS_TUNE_FAST
+                /* every slot: LO 2.4 MHz below the channel, so DC and LO leakage stay out of it */
+                int idx = ((idx_ref + (n >> 2) - (n_ref >> 2)) % 240 + 240) % 240;
+                unsigned tune = 2398u + fhss_seq[idx];
+                /* retuning takes 0.7 ms on average, up to 2.7: only when the channel changes (every 4th slot) */
+                clean_fs4_now = clean_fs4;
+                if (clean_fs4_now) tune -= 2;
+                if (tune != elrs_tuned_mhz || !rx_ready || !clean_tune_once) { set_rf_freq_offset(0, tune, clean_fs4_now ? 400 : s3_fofs); elrs_tuned_mhz = tune; }
+                clean_t_tune = esp_timer_get_time();
+                off = 2.4e6f;
+#endif
+                j.ncap = NLOCK;
+            } else if (locked) {
+                for (int tries = 0; tries < 400; tries++, n++) {
+                    int idx = ((idx_ref + (n >> 2) - (n_ref >> 2)) % 240 + 240) % 240;
+                    if (fhss_offset(fhss_seq[idx], &off)) break;
+                }
+                j.ncap = NLOCK;
+            }
+#ifdef ELRS_TUNE_FAST
+            if (!locked && elrs_tuned_mhz != frequency_mhz) { ELRS_TUNE_FAST(frequency_mhz); elrs_tuned_mhz = frequency_mhz; }
+#endif
+            if (locked && cap_us) {   /* rate cap: next capture no earlier than cap_us after the last one */
+                while (t_ref + ((int64_t)(n - n_ref) * (int64_t)P) < last_cap_t + cap_us) n++;
+#ifdef ELRS_TUNE_FAST
+                if (dual.hop) {
+                    int idx = ((idx_ref + (n >> 2) - (n_ref >> 2)) % 240 + 240) % 240;
+                    unsigned tune = 2398u + fhss_seq[idx]; ELRS_TUNE_FAST(tune); elrs_tuned_mhz = tune;
+                }
+#endif
+            }
+            j.n_slot = n; j.off = off; j.locked = locked; last_slot = n;
+            int64_t t_start = t_ref + ((int64_t)(n - n_ref) * (int64_t)P) +
+                              (dual.r250 ? (int64_t)R250_AIM_US - (locked ? clean_early : 0) : -(int64_t)(target / SPS));
+            if (locked) last_cap_t = t_ref + ((int64_t)(n - n_ref) * (int64_t)P);
+            if (t_start - esp_timer_get_time() > 50000) { vTaskDelay(1); continue; }   /* stale timing: re-plan */
+            {
+                const int64_t e = esp_timer_get_time();
+                clean_time(0, (int)(clean_t_tune-clean_t_plan)); clean_time(1, (int)(e-clean_t_plan)); clean_time(2, (int)(clean_t_plan-tw0));
+                if (locked && clean_skip && e > t_start-(int)clean_lat+30) { clean_skipped++; continue; }   /* too late: take the next slot */
+            }
+            elrs_wait_until(t_start-(clean_exact ? (int)clean_lat : 0));
+            clean_time(3, (int)(esp_timer_get_time()-(t_start-(int)clean_lat)));
+            clean_aim = t_start;
+        }
+        else clean_aim = 0;
+#ifdef ELRS_TUNE_FAST
+        if (!phase && elrs_tuned_mhz != frequency_mhz) { ELRS_TUNE_FAST(frequency_mhz); elrs_tuned_mhz = frequency_mhz; }
+#endif
+        unsigned el;
+        int64_t t0 = esp_timer_get_time();
+        w_wait += t0 - tw0;
+        j.whole = false;
+        if (clean_whole && combo.active && locked && split_mode && clean_fs4_now && dual.hop && elrs_vec_s1_diff >= 0 &&
+            (clean_last_whole || (!clean_worker_busy && !uxQueueMessagesWaiting(dual_jobs)))) {
+            if (!clean_capture_whole()) continue;
+            j.whole = true;
+        } else if (!ELRS_ACQ(j.ncap, &el)) continue;
+        if (combo.active) {
+            j.latency = combo_adc_time - t0;
+            if (j.latency < 400) clean_lat += (j.latency-clean_lat)/16;
+            j.late = clean_aim ? (int)(combo_adc_time-clean_aim)-(clean_exact ? 0 : 178) : 0;
+            if (clean_exact) { t0 = combo_adc_time; j.latency = 0; }
+            j.rssi = (j.whole && clean_rssi_mid) ? clean_mid_rssi : (int16_t)phy_get_rssi();
+            j.snr_q4 = j.rssi * 4 - (int16_t)phy_get_noise_floor();
+        }
+#if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
+        if (split_mode) {
+            if (j.whole) {          /* filtered already; the worker returns both buffer tokens */
+                j.buf = 0; j.split = true; j.t0 = t0; caps++;
+                clean_time(5, (int)(esp_timer_get_time()-combo_adc_time));
+                clean_last_whole = 1;
+                xQueueSend(dual_jobs, &j, portMAX_DELAY);
+                if ((k & 31) == 31) vTaskDelay(1);
+                continue;
+            }
+            clean_last_whole = 0;
+            if (j.locked) {
+                int64_t w0 = esp_timer_get_time();
+                xQueueReceive(dual_free, &b, portMAX_DELAY);
+                clean_time(4, (int)(esp_timer_get_time()-w0));
+                j.buf = b; j.split = true; j.t0 = t0;
+                /* stage 1 straight from the raw dump words (no pack pass); core 1 finishes the filter */
+#ifdef ELRS_STAGE1_SIMD
+                const int64_t s0 = esp_timer_get_time();
+                if (clean_fs4_now && dual.hop) j.ny = elrs_lora_stage1_auto((const uint32_t *)ELRS_SAMPLES, (int)j.ncap, (int16_t *)chbuf[b]);
+                else j.ny = elrs_lora_stage1_words_simd((const uint32_t *)ELRS_SAMPLES, (int)j.ncap, j.off, false, (int16_t *)chbuf[b]);
+#else
+                j.ny = elrs_lora_stage1_words((const uint32_t *)ELRS_SAMPLES, (int)j.ncap, j.off, false, (int16_t *)chbuf[b]);
+#endif
+                w_acq += esp_timer_get_time() - t0;
+                clean_time(6, (int)(esp_timer_get_time()-s0));
+                clean_time(5, (int)(esp_timer_get_time()-combo_adc_time));
+                caps++;
+                xQueueSend(dual_jobs, &j, portMAX_DELAY);
+            } else {
+                /* acquisition: the worker reads the capture bank; wait until it is idle and done */
+                pack_iq8(j.ncap);
+                int tk[2];
+                for (int q = 0; q < nbuf; q++) xQueueReceive(dual_free, &tk[q], portMAX_DELAY);
+                j.buf = tk[0]; j.raw = (const int8_t *)ELRS_SAMPLES; j.t0 = t0;
+                w_acq += esp_timer_get_time() - t0;
+                caps++;
+                xQueueSend(dual_jobs, &j, portMAX_DELAY);
+                xQueueReceive(dual_free, &tk[0], portMAX_DELAY);
+                for (int q = 0; q < nbuf; q++) xQueueSend(dual_free, &tk[q], 0);
+            }
+            if ((k & 31) == 31) vTaskDelay(1);
+            continue;
+        }
+#endif
+        pack_iq8(j.ncap);
+        xQueueReceive(dual_free, &b, portMAX_DELAY);   /* worker finished with the heap buffer */
+        j.buf = b;
+        if (j.ncap <= dual_split) memcpy(dual_buf[b], (const void *)ELRS_SAMPLES, 2 * j.ncap);
+        else {
+            memcpy(dual_buf[b], (const void *)ELRS_SAMPLES, 2 * dual_split);
+            memcpy(dual_hi, (const int8_t *)ELRS_SAMPLES + 2 * dual_split, 2 * (j.ncap - dual_split));
+        }
+        j.t0 = t0;
+        w_acq += esp_timer_get_time() - t0;
+        caps++;
+        xQueueSend(dual_jobs, &j, portMAX_DELAY);
+        if ((k & 31) == 31) vTaskDelay(1);
+    }
+    /* drain */
+    for (int q = 0; q < nbuf; q++) { int b; xQueueReceive(dual_free, &b, portMAX_DELAY); }
+    elrs_job_t stop = {.buf = -1};
+    xQueueSend(dual_jobs, &stop, portMAX_DELAY);
+    vTaskDelay(10);
+    elrs_lora_set_split(NULL, 0);   /* other commands decode the capture bank directly */
+    if (chbuf_heap) { heap_caps_free(chbuf[0]); heap_caps_free(chbuf[1]); chbuf[0] = chbuf[1] = NULL; chbuf_heap = false; }
+    if (chwork_heap) { heap_caps_free(chwork); chwork = NULL; chwork_heap = false; }
+#ifdef ELRS_TUNE_FAST
+    if (elrs_tuned_mhz != frequency_mhz) { ELRS_TUNE_FAST(frequency_mhz); elrs_tuned_mhz = frequency_mhz; }
+#endif
+#if CONFIG_FREERTOS_NUMBER_OF_CORES < 2
+    vTaskPrioritySet(NULL, main_prio);
+#endif
+    int64_t now = esp_timer_get_time();
+    int64_t lw = dual.lock_t ? now - dual.lock_t : 0;
+    ELRS_REPLY("ELRSDDONE caps=%u wall_us=%lld locked_us=%lld valid=%u rate_x100=%u misses=%u nonce_err=%u acq_pkts=%u\n",
+          caps, (long long)(now - dual.start), (long long)lw, dual.valid,
+          (unsigned)(dual.valid * 100000000ull / (lw ? lw : 1)), dual.misses, dual.nonce_err, dual.acq_pkts);
+    ELRS_REPLY("ELRSDDBG got=%u crc=%u resets=%u rate=%u hop=%d sfd_hits=%u tailfix=%u retimes=%u timing_res_avg_us=%llu timing_res_max_us=%lld\n",
+          dual.dbg_got, dual.dbg_crc, dual.dbg_reset, dual.r250 ? 250 : 500, (int)dual.hop, dual.sfd_hits, dual.tailfix, dual.retimes,
+          dual.res_n ? dual.res_abs / dual.res_n : 0, (long long)dual.res_max);
+    {
+        char hb[200]; int o = 0;
+        for (int i = 0; i < 26; i++) o += snprintf(hb + o, sizeof hb - o, "%u%s", dual.hist[i], i < 25 ? "," : "");
+        ELRS_REPLY("ELRSDHIST10MS %s\n", hb);
+    if (dual.ring) ELRS_REPLY("ELRSDRING ring_caps=%u ring_fail=%u full_parity_pkts=%u parity_bits_ok=%u/%u\n",
+                              dual.ring_caps, dual.ring_fail, dual.par_full, dual.par_bits_ok, dual.par_bits);
+    }
+    ELRS_REPLY("ELRSDPROF core0_wait_us=%llu core0_capture_us=%llu core1_busy_us=%llu gap_avg_us=%llu gap_max_us=%llu free_heap=%u\n",
+          w_wait, w_acq, dual.busy_us, dual.ngap ? dual.gap_sum / dual.ngap : 0, dual.gap_max,
+          (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT));
+}
+
+#include "command.h"

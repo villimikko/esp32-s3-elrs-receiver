@@ -1,0 +1,3 @@
+This ESP-IDF project is based on ESP-SDR (https://github.com/ESPARGOS/esp-sdr, GPL-3.0), commit 3ab3b65,
+with the ExpressLRS receiver and transmitter added under main/elrs/ and main/targets/esp32/.
+components/esp-dsp is Espressif's esp-dsp (Apache-2.0).

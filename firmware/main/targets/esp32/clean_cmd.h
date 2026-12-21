@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Serial control while the link runs: TXP 0|1 (dynamic power), TXL 0|1 (line per reply), TXG code (receive gain 30-82), TXF 0|1 (weak-signal repair), TXA 0|1 (avoid crowded channels), TXE us (setup lead), TXO us (launch shift), TXD i q (pin DC trim), TXT?, TXON, TXOFF, TXT dual ns amp backoff taper mi mq di dq [gsel gval]
+#pragma once
+static unsigned elrs_tuned_mhz;      // defined in elrs_cmd.h
+static void clean_poll(void) {
+    char l[128];
+    int r=burst_serial_poll_line(l,sizeof l);
+    if (r!=1) return;
+    clean_tune_t t=tune;
+    t.gsel=0;
+    if (!strcmp(l,"TXOFF")) { tune.on=0; ELRS_REPLY("TXOK off\n"); return; }
+    if (!strcmp(l,"TXON")) { tune.on=1; combo.last_ack_time=esp_timer_get_time(); ELRS_REPLY("TXOK on\n"); return; }
+    if (!strcmp(l,"TXW?")) {     // why are replies skipped? (UID bytes of the sync packet are never printed)
+        portENTER_CRITICAL(&dual.mux);
+        history_t h=combo.rx;
+        const bool inh=combo.inhibited;
+        portEXIT_CRITICAL(&dual.mux);
+        ELRS_REPLY("TXS why t=%lld matched=%d match=%u reject=%u inhibited=%d cand=%u planned=%u tries=%u rc=%u last=%d rcslot=%d sync=%d good=%d after=%d wait=%d badsync=%u,%u,%u,%u uidok=%u idx=%d rssi=%d snrq=%d lat=%d gap=%d\n",
+            (long long)esp_timer_get_time(),h.matched,h.match_count,h.rejected_sync,inh,combo.candidates,combo.planned,combo.attempts,h.rc_count,(int)h.last_slot,(int)h.rc_slot,(int)h.sync_slot,
+            __builtin_popcountll(h.valid),combo.after!=0,combo.data_wait,clean_bad[0],clean_bad[1],clean_bad[2],clean_bad[3],clean_bad[4],clean_bad_idx,
+            h.rssi,h.snr_q4,h.latency,(int)(h.last_slot-h.rc_slot));
+        return;
+    }
+    int part;
+    if (!strcmp(l,"TXBENCH")) {      // only with the remote off or on a lost slot: borrows both decode buffers
+        int x, y; xQueueReceive(dual_free,&x,portMAX_DELAY); xQueueReceive(dual_free,&y,portMAX_DELAY);
+        elrs_dsp_bench((const uint32_t *)ELRS_SAMPLES,16320,(int16_t *)chbuf[0]);
+        xQueueSend(dual_free,&x,0); xQueueSend(dual_free,&y,0);
+        ELRS_REPLY("TXS bench us: unpack=%d filter=%d old=%d packed=%d maxdiff=%d\n",elrs_bench[0]/240,elrs_bench[1]/240,elrs_bench[2]/240,elrs_bench[3]/240,elrs_bench[5]);
+        return;
+    }
+    int part2;
+    if (sscanf(l,"TXNOISE %d %d",&part,&part2)==2) { clean_noise=part; clean_burst_us=part2; clean_noise_table(part2 ? 20000 : part);
+        ELRS_REPLY("TXOK noise signal=%u table=%d\n",(unsigned)clean_sig,clean_ntab!=NULL); return; }
+    if (sscanf(l,"TXWHOLE %d",&part)==1) { clean_whole=part!=0; ELRS_REPLY("TXOK whole\n"); return; }
+    if (!strcmp(l,"TXB?")) {
+        ELRS_REPLY("TXS whole=%d ok=%u fails=%u,%u,%u,%u,%u,%u,%u w0=%d end=%d stop=%d halfdone=%d waited=%d all=%d soft=%u/%u\n",clean_whole,whole_st.ok,
+            whole_st.fail[0],whole_st.fail[1],whole_st.fail[2],whole_st.fail[3],whole_st.fail[4],whole_st.fail[5],whole_st.fail[6],
+            whole_st.w0,whole_st.end,whole_st.stop,whole_st.us_a,whole_st.us_wait,whole_st.us_all,clean_softs,clean_soft_tries);
+        return;
+    }
+    if (!strcmp(l,"TXS?")) {
+        char o[260]; int n=snprintf(o,sizeof o,"TXS steps skipped=%u avg/max",clean_skipped);
+        n+=snprintf(o+n,sizeof o-n," simd=%d/%d vec=%d s1diff=%d s23err=%d/1000",elrs_simd_dechirp,elrs_simd_dechirp_ok,elrs_vec_ddc,elrs_vec_s1_diff,elrs_vec_s23_permille);
+        for (int i=0; i<9; i++) n+=snprintf(o+n,sizeof o-n," %d:%u/%d",i,(unsigned)(clean_cnt[i] ? clean_sum[i]/clean_cnt[i] : 0),clean_top[i]);
+        memset(clean_sum,0,sizeof clean_sum); memset(clean_cnt,0,sizeof clean_cnt); memset(clean_top,0,sizeof clean_top);
+        ELRS_REPLY("%s\n",o); return;
+    }
+    if (sscanf(l,"TXFS4 %d",&part)==1) { clean_fs4=part!=0; elrs_tuned_mhz=0; ELRS_REPLY("TXOK fs4\n"); return; }
+    if (sscanf(l,"TXVEC %d",&part)==1) { elrs_vec_ddc=part!=0; ELRS_REPLY("TXOK vec\n"); return; }
+    if (sscanf(l,"TXSIMD %d",&part)==1) { elrs_simd_dechirp=part!=0; ELRS_REPLY("TXOK simd\n"); return; }
+    if (sscanf(l,"TXONCE %d",&part)==1) { clean_tune_once=part!=0; ELRS_REPLY("TXOK once\n"); return; }
+    if (sscanf(l,"TXSKIP %d",&part)==1) { clean_skip=part!=0; ELRS_REPLY("TXOK skip\n"); return; }
+    if (!strcmp(l,"TXK?")) {
+        char o[260]; int n=snprintf(o,sizeof o,"TXS late lat=%d exact=%d",(int)clean_lat,clean_exact);
+        for (int i=0; i<8; i++) n+=snprintf(o+n,sizeof o-n," %u/%u",(unsigned)clean_late_hist[0][i],(unsigned)clean_late_hist[1][i]);
+        memset(clean_late_hist,0,sizeof clean_late_hist);
+        ELRS_REPLY("%s\n",o); return;
+    }
+    if (sscanf(l,"TXREC %d",&part)==1) { ELRS_REPLY("TXOK rec\n"); clean_dump=part; return; }
+    if (sscanf(l,"TXH %d",&part)==1) {     // TXH 0..3: channel blocks of 20, TXH 4: signal levels, TXH 9: clear
+        if (part==9) { memset(clean_ch_hist,0,320); memset(clean_db_hist,0,sizeof clean_db_hist); ELRS_REPLY("TXOK cleared\n"); return; }
+        char o[320]; int n=snprintf(o,sizeof o,"TXS hist %d",part);
+        for (int i=0; i<20 && part>=0 && part<=4; i++)
+            n+=snprintf(o+n,sizeof o-n," %u/%u",part==4 ? clean_db_hist[0][i] : clean_ch_hist[0][part*20+i],part==4 ? clean_db_hist[1][i] : clean_ch_hist[1][part*20+i]);
+        ELRS_REPLY("%s\n",o);
+        return;
+    }
+    if (!strcmp(l,"TXN?")) {     // short receive counters (the full status does not fit in one reply)
+        ELRS_REPLY("TXS t=%lld valid=%u misses=%u fixed=%u fixtries=%u gain=%d rssi=%d resets=%u acks=%u tries=%u data=%u\n",
+            (long long)esp_timer_get_time(),dual.valid,dual.misses,clean_fixed,clean_fix_tries,(int)gain_code,combo.rx.rssi,clean_resets,combo.data_acks,combo.attempts,
+            combo.data_sent[0]+combo.data_sent[1]+combo.data_sent[2]);
+        return;
+    }
+    if (!strcmp(l,"TXT?")) {
+        ELRS_REPLY("TXS t=%lld on=%d dual=%d ns=%d amp=%d backoff=%d taper=%d tries=%u err=%u last=%d data=%u acks=%u dualused=%u fallback=%u slack=%d valid=%u misses=%u fill=%d over=%d failat=%d sw=%d launch=%lld own=%d,%d now=%d,%d dyn=%d level=%d changes=%u resets=%u moved=%u restarts=%u avoid=%d lead=%d fix=%d fixtries=%u fixed=%u gain=%d\n",
+            (long long)esp_timer_get_time(),tune.on,tune.dual,tune.ns,tune.amp,tune.backoff,tune.taper,combo.attempts,combo.errors,clean_last_status,
+            combo.data_sent[0]+combo.data_sent[1]+combo.data_sent[2],combo.data_acks,clean_dual_used,clean_fallback,clean_min_slack,dual.valid,dual.misses,clean_fill_max,clean_dac_over,clean_fail_at,clean_switch,(long long)clean_launch,
+            clean_trim_own[0],clean_trim_own[1],clean_trim_now[0],clean_trim_now[1],clean_dyn,clean_amp,clean_changes,clean_resets,clean_moved,clean_restarts,clean_avoid,clean_lead,clean_fix,clean_fix_tries,clean_fixed,(int)gain_code);
+        clean_switch=0;
+        clean_fill_max=clean_dac_over=0; clean_fail_at=-1;
+        clean_min_slack=1<<30;
+        return;
+    }
+    if (sscanf(l,"TXL %d",&clean_log)==1) { ELRS_REPLY("TXOK log\n"); return; }
+    int minutes;
+    if (sscanf(l,"TXAGE %d",&minutes)==1 && minutes>0 && minutes<=1500) {   // test: make the running link look older
+        const int32_t n=minutes*15000/960*960;                              // whole hop cycles keep the channel order
+        portENTER_CRITICAL(&dual.mux);
+        dual.n_ref-=n; dual.t_ref-=(int64_t)n*4000;
+        portEXIT_CRITICAL(&dual.mux);
+        ELRS_REPLY("TXOK aged\n"); return;
+    }
+    int us;
+    if (!strcmp(l,"TXFA?")) { char b[160]; snprintf(b,sizeof b,"TXS fa hard=%lu/%lu soft=%lu/%lu sync=%lu/%lu (hits/tries; seeds 1023,1023,63) realsync=%lu full14=%lu\n",
+        (unsigned long)clean_sh_hit[0],(unsigned long)clean_sh_n[0],(unsigned long)clean_sh_hit[1],(unsigned long)clean_sh_n[1],
+        (unsigned long)clean_sync_hit,(unsigned long)clean_sync_n,(unsigned long)clean_sync_ok,(unsigned long)clean_sync_full);
+        ELRS_REPLY(b); snprintf(b,sizeof b,"TXS list on=%d tries=%u ok=%u implausible=%u shadow=%u/%u dmax=%d\n",elrs_list,elrs_list_tries,elrs_list_ok,elrs_list_implaus,elrs_list_shadow_hit,elrs_list_shadow_n,elrs_list_dmax); ELRS_REPLY(b); return; }
+    if (sscanf(l,"TXLIST %d",&us)==1 && us>=0 && us<=1) { elrs_list=us; ELRS_REPLY("TXOK list\n"); return; }
+    if (!strcmp(l,"TXUNLOCK")) {   // drop the lock, as after a long fade, to time re-acquisition
+        portENTER_CRITICAL(&dual.mux);
+        combo.rx = (history_t){0}; dual.phase = false; dual.locked = false; dual.nonce_stage = 0; dual.fail_run = 0; dual.dbg_reset++;
+        portEXIT_CRITICAL(&dual.mux);
+        ELRS_REPLY("TXOK unlock\n"); return; }
+    if (!strcmp(l,"TXACQ?")) { char b[200]; snprintf(b,sizeof b,"TXS acq phase=%d locked=%d stage=%d sfd=%u acq=%u resets=%u synclocks=%u caps=%u inphase=%u tries=%u found=%u payload=%u got=%u crc=%u valid=%llu t=%lld\n",
+        (int)dual.phase,(int)dual.locked,(int)dual.nonce_stage,(unsigned)dual.sfd_hits,(unsigned)dual.acq_pkts,(unsigned)dual.dbg_reset,clean_synclocks,clean_aq[0],clean_aq[1],clean_aq[2],clean_aq[3],clean_aq[4],(unsigned)dual.dbg_got,(unsigned)dual.dbg_crc,
+        (unsigned long long)dual.valid,(long long)esp_timer_get_time()); ELRS_REPLY(b); return; }
+    if (sscanf(l,"TXACQ %d %d",&us,&clean_synclock)==2 && us>=4 && us<=250) { clean_acq_fails=us; ELRS_REPLY("TXOK acq\n"); return; }
+    if (sscanf(l,"TXSYNC14 %d",&us)==1 && us>=0 && us<=1) { clean_sync14=us; ELRS_REPLY("TXOK sync14\n"); return; }
+    if (sscanf(l,"TXRSSIMID %d",&us)==1 && us>=0 && us<=1) { clean_rssi_mid=us; ELRS_REPLY("TXOK rssimid\n"); return; }
+    if (sscanf(l,"TXEARLY %d",&us)==1 && us>=0 && us<=80) { clean_early=us; ELRS_REPLY("TXOK early\n"); return; }
+    if (sscanf(l,"TXSETTLE %d",&us)==1 && us>=100 && us<=3000) { clean_settle=us; ELRS_REPLY("TXOK settle\n"); return; }
+    if (sscanf(l,"TXPLAN %d",&us)==1 && us>=4500 && us<=12000) { clean_plan=us; ELRS_REPLY("TXOK plan\n"); return; }
+    if (sscanf(l,"TXPLAND %d",&us)==1 && us>=4500 && us<=17000) { clean_plan_dual=us; ELRS_REPLY("TXOK pland\n"); return; }
+    if (sscanf(l,"TXE %d",&us)==1 && us>=1500 && us<=2300) { clean_lead=us; ELRS_REPLY("TXOK lead\n"); return; }
+    if (sscanf(l,"TXG %d",&us)==1 && us>=30 && us<=82) {
+        gain_code=us; gain_applied=false; rx_ready=false; prepare_rx(); elrs_tuned_mhz=0;
+        ELRS_REPLY(gain_applied ? "TXOK gain\n" : "TXERR gain\n"); return;
+    }
+    if (sscanf(l,"TXF %d",&us)==1) { clean_fix=us!=0; ELRS_REPLY("TXOK repair\n"); return; }
+    if (sscanf(l,"TXA %d",&us)==1) { clean_avoid=us!=0; ELRS_REPLY("TXOK avoid\n"); return; }
+    if (sscanf(l,"TXO %d",&us)==1 && us>=-300 && us<=300) { clean_shift=us; ELRS_REPLY("TXOK shift\n"); return; }
+    if (sscanf(l,"TXP %d",&clean_dyn)==1) { clean_step=clean_want=clean_win_n=clean_win_ok=clean_miss_run=0; clean_hold=0; prep_chirps(); ELRS_REPLY("TXOK dynamic power\n"); return; }
+    if (sscanf(l,"TXD %d %d",&clean_trim_set[0],&clean_trim_set[1])==2) { ELRS_REPLY("TXOK trim\n"); return; }
+    if (sscanf(l,"TXT %d %d %d %d %d %d %d %d %d %d %d",&t.dual,&t.ns,&t.amp,&t.backoff,&t.taper,&t.mi,&t.mq,&t.di,&t.dq,&t.gsel,&t.gval)<9) { ELRS_REPLY("TXERR args\n"); return; }
+    t.ns&=~7;
+    // Measured 2026-12-20: backoff does not change IQ playback level, amplitude does (32 -> 128 was +12 dB).
+    // So amplitude itself is the level limit. gsel/gval (analog gain trials) are only accepted at reduced amplitude.
+    if (t.dual<0||t.dual>1||t.ns<800||t.ns>(t.dual?3120:2600)||t.amp<4||t.amp>32||t.backoff<80||t.backoff>139||
+        (t.gsel && t.amp>8)||t.gsel<0||t.gsel>3||t.gval<0||t.gval>1023||
+        t.taper<0||t.taper>CLEAN_TMAX||abs(t.mi)>1000||abs(t.mq)>1000||abs(t.di)>2000||abs(t.dq)>2000) { ELRS_REPLY("TXERR range\n"); return; }
+    tune=t;
+    prep_chirps();
+    ELRS_REPLY("TXOK set\n");
+}
