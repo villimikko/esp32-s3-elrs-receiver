@@ -67,7 +67,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
         portENTER_CRITICAL(&dual.mux);
         int64_t rc=combo.rx.rc_time;
         portEXIT_CRITICAL(&dual.mux);
-        if (rc>combo.after) {
+        if (rc>combo.after-(reply_now ? 4*rp->us : 0)) {     // decoding runs up to two packets behind in that case
             combo.resumed++;
             COMBO_LOG("RESUMED delay=%lld\n",(long long)(rc-combo.after));
             combo.after=0;
@@ -96,8 +96,9 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     ch=40;
 #endif
     int64_t sfd=ref+(int64_t)(slot-nref)*rp->us;
-    const int soon=rp->launch+rp->lead+70;
-    if (sfd-now>soon+rp->us+400 || sfd-now<soon) return false;
+    const int soon=rp->launch+(reply_now ? LATE_SETUP : rp->lead+70);
+    if (reply_late && rp->hz==250 && !reply_now) return false;
+    if (sfd-now>soon+(reply_now ? 600 : rp->us+400) || sfd-now<soon) return false;
     history_t snap;
     bool blocked;
     portENTER_CRITICAL(&dual.mux);
@@ -140,7 +141,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
 #ifdef COMBO_RF_LINK
         // Continuous link: start PHY setup early; the SX1280 RX window is wide
         // enough that waiting for the worker to free both buffers is not needed.
-        if (esp_timer_get_time() < launch-rp->lead) elrs_wait_until(launch-rp->lead);
+        if (!reply_now && esp_timer_get_time() < launch-rp->lead) elrs_wait_until(launch-rp->lead);
 #else
         elrs_wait_until(launch-2500);
         // Wait for the decoder to commit the current slot, then start RF setup

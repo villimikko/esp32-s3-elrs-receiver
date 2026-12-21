@@ -15,6 +15,12 @@ static void link_poll(void) {
     if (!strncmp(l, "BIND", 4) && elrs_setup_command(l)) return;   // BIND <phrase> | BIND - ; reset afterwards
     if (sscanf(l, "MODEL %d", &v) == 1 && v >= -1 && v <= 63) {              // receiver number for Model Match, -1 = off; stored
         ELRS_REPLY(model_store(v < 0 ? 255 : v) ? "TXOK model %d\n" : "TXERR nvs %d\n", v); return; }
+    if (sscanf(l, "TXLATE %d", &v) == 1) { reply_late = v != 0; ELRS_REPLY("TXOK late\n"); return; }
+    if (!strcmp(l, "TXM?")) {        // packets per position after the reply slot, then cleared
+        char o[200]; int n = snprintf(o, sizeof o, "TXS pos");
+        for (int i = 0; i < 16; i++) n += snprintf(o + n, sizeof o - n, " %u", (unsigned)slot_pos[i]);
+        memset(slot_pos, 0, sizeof slot_pos); ELRS_REPLY("%s\n", o); return;
+    }
     if (!strcmp(l, "TXON")) { ctx.on = true; combo.started = combo.last_ack_time = esp_timer_get_time(); ELRS_REPLY("TXOK on\n"); return; }
     if (!strcmp(l, "TXOFF")) { ctx.on = false; ELRS_REPLY("TXOK off\n"); return; }
     if (sscanf(l, "TXO %d", &v) == 1 && v >= -1500 && v <= 1500) { ctx.shift = v; ELRS_REPLY("TXOK shift %d\n", v); return; }

@@ -974,6 +974,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
 #if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
         if (split_mode) {
             if (j.locked) {
+                if (combo.active && reply_late && rp->hz == 250) { reply_now = true; combo_slot(t_ref, n_ref, idx_ref); reply_now = false; }
                 const int64_t pa = esp_timer_get_time(); xQueueReceive(dual_free, &b, portMAX_DELAY);
                 const int64_t pb = esp_timer_get_time(); prof[1] += pb - pa; profn[0]++;
                 j.buf = b; j.split = true; j.t0 = t0;

@@ -20,6 +20,8 @@ static void plan_packet(const uint8_t pkt[8]) {
     plan[n++] = 8; plan[n++] = 16; plan[n++] = 64; plan[n++] = 64; plan[n++] = 65; plan[n++] = 1; plan[n++] = 1;   // sync word, 2.25 down, 2 fixed
     plan_n = n + encode_li_any(pkt, plan + n, rp->sf, rp->cr);
 }
+static bool reply_late = true, reply_now;       // reply between recording and filtering the packet before it (250 Hz); in that call now
+enum { LATE_SETUP = 800 };                       // us kept for the radio setup in that case
 static struct { bool on; int att_min, shift; unsigned setups; int setup_us, setup_max, back_us, late, att; int status[12]; bool fix; unsigned fixed, fix_tries; int64_t plain; } ctx =
     { .att_min = 98, .fix = true };
 
