@@ -248,7 +248,7 @@ static void elrs_autorun(void) {
     unsigned uid = ((unsigned)u[2] << 24) | ((unsigned)u[3] << 16) | ((unsigned)u[4] << 8) | u[5];
     reply("AUTO receiving 250 Hz hop mode (send any byte to stop)\n");
     elrs_req_hop = true;
-    memset(&combo, 0, sizeof combo); combo.active = combo.rf = true; combo.u4 = u[4]; combo.deadline = INT64_MAX;
+    memset(&combo, 0, sizeof combo); combo.active = combo.rf = true; combo.u4 = u[4]; combo.deadline = INT64_MAX; model_load();
     elrs_dual_run(0xFFFFFFFFu, uid, 250, true);
 }
 

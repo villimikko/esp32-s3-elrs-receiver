@@ -27,6 +27,16 @@ Other chips:
   minutes (strong signal, remote one floor up). It cannot play IQ samples as far as we found, so it makes the LoRa chirps by
   stepping the PHY's tone generator in software. With the remote further away (about
   −76 dBm, 3.5 minutes each way): 228 packets/s and 311 of 325 replies acknowledged, against the S3's 239 and 309 of 343.
+  Tested with a stock **RadioMaster Boxer** (ELRS 4.x, 25 mW, short range indoors), which shows the telemetry on its screen:
+
+  | Rate, telemetry ratio | Uplink packets/s while replying | Data replies acknowledged |
+  |---|---:|---:|
+  | 250 Hz, 1:16 | about 218 | 97 % |
+  | 500 Hz, 1:16 | about 400 of 469 sent | 95 % (first minute) |
+
+  It finds the rate (250 or 500 Hz) by itself, follows the telemetry ratio and confirms uplink data, so the radio's ELRS Lua
+  script works normally. Model Match (`MODEL n`) is written but not tested. The S3 firmware does not have these yet: it needs 250 Hz, ratio
+  1:64 and Model Match off. The classic sends demo telemetry: a moving battery voltage and a flight mode text.
 - **ESP32-C3:** receives about 40 packets/s (one core, no floating point). It sent complete ELRS-format test packets that
   decoded correctly from raw S3 recordings, but it has not answered a real transmitter.
 

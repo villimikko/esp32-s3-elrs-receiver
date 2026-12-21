@@ -1,21 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Serial commands while the link runs: BIND <phrase>, TXON, TXOFF, TXN?, TXO us (launch shift), TXL us (setup lead).
+// Serial commands while the link runs: BIND <phrase>, MODEL n, TXON, TXOFF, TXN?, TXO us (launch shift).
 #pragma once
+static void model_load(void) {
+    nvs_handle_t h;
+    if (nvs_open("elrs", NVS_READONLY, &h) == ESP_OK) { nvs_get_u8(h, "model", &elrs_model); nvs_close(h); }
+}
+static bool model_store(uint8_t m) {
+    nvs_handle_t h; if (nvs_open("elrs", NVS_READWRITE, &h) != ESP_OK) return false;
+    const bool ok = nvs_set_u8(h, "model", m) == ESP_OK && nvs_commit(h) == ESP_OK; nvs_close(h); elrs_model = m; return ok;
+}
 static void link_poll(void) {
     char l[96]; int v;
     if (burst_serial_poll_line(l, sizeof l) != 1) return;
     if (!strncmp(l, "BIND", 4) && elrs_setup_command(l)) return;   // BIND <phrase> | BIND - ; reset afterwards
+    if (sscanf(l, "MODEL %d", &v) == 1 && v >= -1 && v <= 63) {              // receiver number for Model Match, -1 = off; stored
+        ELRS_REPLY(model_store(v < 0 ? 255 : v) ? "TXOK model %d\n" : "TXERR nvs %d\n", v); return; }
     if (!strcmp(l, "TXON")) { ctx.on = true; combo.started = combo.last_ack_time = esp_timer_get_time(); ELRS_REPLY("TXOK on\n"); return; }
     if (!strcmp(l, "TXOFF")) { ctx.on = false; ELRS_REPLY("TXOK off\n"); return; }
     if (sscanf(l, "TXO %d", &v) == 1 && v >= -1500 && v <= 1500) { ctx.shift = v; ELRS_REPLY("TXOK shift %d\n", v); return; }
-    if (sscanf(l, "TXL %d", &v) == 1 && v >= 500 && v <= 2800) { ctx.lead = v; ELRS_REPLY("TXOK lead %d\n", v); return; }
     if (sscanf(l, "TXFIX %d", &v) == 1) { ctx.fix = v != 0; ELRS_REPLY("TXOK fix %d\n", v); return; }
     if (!strcmp(l, "TXN?")) {
-        ELRS_REPLY("TXS t=%lld on=%d valid=%u misses=%u resets=%u sync=%u reject=%u cand=%u tries=%u err=%u data=%u acks=%u rssi=%d snrq=%d lat=%d\n",
+        ELRS_REPLY("TXS t=%lld on=%d valid=%u misses=%u resets=%u sync=%u reject=%u cand=%u tries=%u err=%u data=%u acks=%u rssi=%d snrq=%d lat=%d ratio=%d uplink=%u model=%d/%d rate=%d\n",
             (long long)esp_timer_get_time(), ctx.on, dual.valid, dual.misses, dual.dbg_reset, combo.rx.match_count, combo.rx.rejected_sync, combo.candidates,
-            combo.attempts, combo.errors, combo.data_sent[0] + combo.data_sent[1] + combo.data_sent[2], combo.data_acks, combo.rx.rssi, combo.rx.snr_q4, combo.rx.latency);
-        ELRS_REPLY("TXS2 setup=%d/%d back=%d late=%d att=%d shift=%d lead=%d good=%d fixed=%u/%u st=%d,%d,%d,%d,%d,%d\n", ctx.setup_us, ctx.setup_max, ctx.back_us, ctx.late, ctx.att,
-            ctx.shift, ctx.lead, __builtin_popcountll(combo.rx.valid), ctx.fixed, ctx.fix_tries, ctx.status[0], ctx.status[1], ctx.status[4], ctx.status[5], ctx.status[8], ctx.status[11]);
+            combo.attempts, combo.errors, combo.data_sent[0] + combo.data_sent[1] + combo.data_sent[2], combo.data_acks, combo.rx.rssi, combo.rx.snr_q4, combo.rx.latency, combo.rx.denom, combo.rx.ul_count,
+            combo.rx.model == 255 ? -1 : combo.rx.model, elrs_model == 255 ? -1 : elrs_model, rp->hz);
+        ELRS_REPLY("TXS2 setup=%d/%d back=%d late=%d att=%d shift=%d good=%d fixed=%u/%u st=%d,%d,%d,%d,%d,%d\n", ctx.setup_us, ctx.setup_max, ctx.back_us, ctx.late, ctx.att,
+            ctx.shift, __builtin_popcountll(combo.rx.valid), ctx.fixed, ctx.fix_tries, ctx.status[0], ctx.status[1], ctx.status[4], ctx.status[5], ctx.status[8], ctx.status[11]);
         return;
     }
     if (!strcmp(l, "TXP?")) {      // average us per packet since the last TXP?

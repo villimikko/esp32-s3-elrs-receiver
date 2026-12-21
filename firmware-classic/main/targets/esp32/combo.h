@@ -80,11 +80,13 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     if (combo.errors || combo.after || (combo.rf && combo.attempts)) return false;
 #endif
 #ifdef COMBO_RF_LINK
-    if (now-combo.last_plan<100000) return false;
+    if (now-combo.last_plan<combo.rx.denom*rp->us*3/4) return false;
 #else
     if (now-combo.last_plan<500000) return false;
 #endif
-    int32_t slot=(nref+(int32_t)((now-ref)/4000)+64)&~63;
+    const int denom=combo.rx.denom;
+    if (!denom) return false;
+    int32_t slot=(nref+(int32_t)((now-ref)/rp->us)+denom)&~(denom-1);
     int ch;
 #ifdef COMBO_RF_LINK
     ch=combo_channel(slot,nref,index);
@@ -93,8 +95,9 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     if (combo_channel(slot,nref,index)!=40) return false;
     ch=40;
 #endif
-    int64_t sfd=ref+(int64_t)(slot-nref)*4000;
-    if (sfd-now>12000 || sfd-now<3000) return false;
+    int64_t sfd=ref+(int64_t)(slot-nref)*rp->us;
+    const int soon=rp->launch+rp->lead+70;
+    if (sfd-now>soon+rp->us+400 || sfd-now<soon) return false;
     history_t snap;
     bool blocked;
     portENTER_CRITICAL(&dual.mux);
@@ -109,7 +112,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
         combo.data_acks++;
         combo.last_ack_time=now;
         if (combo.data_state < 2) combo.data_state++;
-        else { combo.data_state=0; combo.data_cooldown=now+1000000; }
+        else { combo.data_state=0; combo.data_cooldown=now+300000; demo_msg++; }
     }
     bool stats_now = combo.data_state == 0 && !combo.data_wait &&
                      (now < combo.data_cooldown || (combo.attempts % 4) == 0);
@@ -119,8 +122,8 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     const bool use_data=false;
     const unsigned pkg=0;
 #endif
-    int64_t launch=sfd+snap.latency-1732;
-    uint8_t pkt[8], bins[22];
+    int64_t launch=sfd+snap.latency-rp->launch;
+    uint8_t pkt[8];
     const unsigned seed=combo.rf ? dual.base : 0x1234;
     bool ok=(!combo.rf || !blocked) && prepare_stats(&snap,slot,launch,seed,pkt);
 #ifdef COMBO_RF_LINK
@@ -137,7 +140,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
 #ifdef COMBO_RF_LINK
         // Continuous link: start PHY setup early; the SX1280 RX window is wide
         // enough that waiting for the worker to free both buffers is not needed.
-        if (esp_timer_get_time() < launch-ctx.lead) elrs_wait_until(launch-ctx.lead);
+        if (esp_timer_get_time() < launch-rp->lead) elrs_wait_until(launch-rp->lead);
 #else
         elrs_wait_until(launch-2500);
         // Wait for the decoder to commit the current slot, then start RF setup
@@ -155,7 +158,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     bool locked=dual.phase && dual.locked && dual.hop && !dual.ring &&
                 dual.nonce_stage==2 &&
                 combo_channel(slot,dual.n_ref,dual.idx_ref)==ch;
-    int64_t updated=dual.t_ref+(int64_t)(slot-dual.n_ref)*4000+snap.latency-1732;
+    int64_t updated=dual.t_ref+(int64_t)(slot-dual.n_ref)*rp->us+snap.latency-rp->launch;
     blocked=combo.inhibited;
     portEXIT_CRITICAL(&dual.mux);
 #ifdef COMBO_RF_LINK
@@ -175,8 +178,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
         combo.data_wait=true;
     }
 #endif
-    encode_li(pkt,bins);
-    memcpy(plan+21,bins,sizeof bins);
+    plan_packet(pkt);
     combo.planned++;
     combo.attempts++;
     int elapsed=0;

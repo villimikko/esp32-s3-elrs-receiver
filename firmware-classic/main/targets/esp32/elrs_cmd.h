@@ -465,8 +465,10 @@ static int8_t *dual_hi; static unsigned dual_split = 16380;
 static QueueHandle_t dual_jobs, dual_free;
 static float dual_offs[16]; static int dual_nch;
 
-#define R250_AIM_US 216.6f   /* capture start after SFD start: 2.25 SFD + 0.5 symbol (78.77 us) */
-#define R250_TFIX   (-64)    /* expected first fixed upchirp index at that aim (1.625 MS/s) */
+#include "rates.h"
+#define P ((float)rp->us)
+#define R250_AIM_US (rp->aim)   /* capture start after SFD start: 2.25 SFD + 0.5 symbol (78.77 us) */
+#define R250_TFIX   (rp->tfix)    /* expected first fixed upchirp index at that aim (1.625 MS/s) */
 #define R250_WIN_NARROW 24   /* +-15 us first-pass timing window */
 #define ELRS_RING_LEAD_US 150 /* ring capture starts this long before the predicted SFD */
 #ifndef ELRS_PLAN_MARGIN_US
@@ -485,13 +487,14 @@ static void dual_worker(void *arg) {
     (void)arg;
     elrs_lora_cfg_t cfg = {5, 6, 8, false, 0, 0, false};
     if (dual.r250) { cfg.sf = 6; cfg.cr = 8; }
-    const float SPS = 1.625f, P = dual.r250 ? 4000.0f : 2000.0f;
+    const float SPS = 1.625f;
     const int target = (int)(100 * SPS);
     elrs_job_t j;
     for (;;) {
         if (xQueueReceive(dual_jobs, &j, portMAX_DELAY) != pdTRUE) continue;
         if (j.buf < 0) break;
         int64_t tb = esp_timer_get_time();
+        if (dual.r250) { cfg.sf = rp->sf; cfg.cr = rp->cr; }
         const int8_t *iq = j.raw ? j.raw : dual_buf[j.buf];
         elrs_lora_decode_t d[1];
         bool got = false, sfd_only_hit = false; float obs_off = 0;
@@ -530,10 +533,10 @@ static void dual_worker(void *arg) {
                     } else got = false;
                     if (got || pass) break;
 #if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
-                    nd = j.split ? elrs_lora_decode_timed_ch(chbuf[j.buf], nyc, j.off, &cfg, R250_TFIX, 72, d)
-                                 : elrs_lora_retime(j.off, &cfg, R250_TFIX, 72, d);
+                    nd = j.split ? elrs_lora_decode_timed_ch(chbuf[j.buf], nyc, j.off, &cfg, R250_TFIX, rp->wide, d)
+                                 : elrs_lora_retime(j.off, &cfg, R250_TFIX, rp->wide, d);
 #else
-                    nd = elrs_lora_retime(j.off, &cfg, R250_TFIX, 72, d);
+                    nd = elrs_lora_retime(j.off, &cfg, R250_TFIX, rp->wide, d);
 #endif
                     dual.retimes++;
                 }
@@ -551,7 +554,7 @@ static void dual_worker(void *arg) {
                     if (pwr[c] < 4 * noise) continue;
                     if ((c > 0 && pwr[c - 1] > pwr[c]) || (c + 1 < dual_nch && pwr[c + 1] > pwr[c])) continue;
                     if (dual.phase) {
-                        int nd = elrs_lora_decode_timed(iq, j.ncap, dual_offs[c], &cfg, R250_TFIX, 72, d, NULL);
+                        int nd = elrs_lora_decode_timed(iq, j.ncap, dual_offs[c], &cfg, R250_TFIX, rp->wide, d, NULL);
                         got = nd == 1 && d[0].have_payload;
                     } else {
                         cfg.sfd_only = true; cfg.search_lo = cfg.search_hi = 0;
@@ -838,9 +841,10 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
     vTaskPrioritySet(NULL, 4);
     xTaskCreatePinnedToCore(dual_worker, "elrs_dec", 6144, NULL, 3, &worker, 0);
 #endif
-    const float SPS = 1.625f, P = dual.r250 ? 4000.0f : 2000.0f;
+    const float SPS = 1.625f;
     const int target = (int)(100 * SPS);
-    const unsigned NLOCK = dual.r250 ? 16380 : 13600;
+    int64_t rate_t = esp_timer_get_time();
+#define NLOCK ((unsigned)rp->ncap)
     dual.start = esp_timer_get_time();
     uint64_t w_wait = 0, w_acq = 0; unsigned caps = 0;
     int32_t last_slot = -1000000;
@@ -852,6 +856,18 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
     for (unsigned k = 0; k < count; k++) {
         int b = 0;
         int64_t tw0 = esp_timer_get_time();
+        if (combo.active) {
+            if (dual.locked) rate_t = tw0;
+            else if (tw0 - rate_t > (dual.phase ? 6000000 : 2500000)) {       // nothing found at this rate: try the next one
+                int tk[2]; for (int q = 0; q < nbuf; q++) xQueueReceive(dual_free, &tk[q], portMAX_DELAY);
+                rp = rp == elrs_rates + sizeof elrs_rates / sizeof *elrs_rates - 1 ? elrs_rates : rp + 1;
+                portENTER_CRITICAL(&dual.mux);
+                combo.rx = (history_t){0}; dual.phase = dual.locked = false; dual.nonce_stage = 0; dual.fail_run = 0;
+                portEXIT_CRITICAL(&dual.mux);
+                for (int q = 0; q < nbuf; q++) xQueueSend(dual_free, &tk[q], 0);
+                last_slot = -1000000; rate_t = tw0;
+            }
+        }
         if (autorun) {
             if (combo.active) { if (ELRS_SERIAL_PENDING()) link_poll(); }
             else if (ELRS_SERIAL_PENDING()) { ELRS_REPLY("AUTO stopped: serial input\n"); break; }
@@ -1030,3 +1046,5 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
           w_wait, w_acq, dual.busy_us, dual.ngap ? dual.gap_sum / dual.ngap : 0, dual.gap_max,
           (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT));
 }
+
+#undef P

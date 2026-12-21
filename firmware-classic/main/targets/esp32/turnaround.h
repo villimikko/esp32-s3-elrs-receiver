@@ -11,30 +11,36 @@
 #define TCONV 0x3ff460a0u      // converter force bits
 extern void txcal_debuge_mode(unsigned), ram_txcal_work_mode(void);
 static unsigned elrs_tuned_mhz;                 // defined in elrs_cmd.h
-enum { NSYM = 43, UPD = 128, FRAME_US = 3328 };
-static uint8_t plan[NSYM] = {[14] = 8, [15] = 16, [16] = 64, [17] = 64, [18] = 65, [19] = 1, [20] = 1};
-static uint32_t tone_up[UPD], tone_down[UPD];
-static struct { bool on; int att_min, shift, lead; unsigned setups; int setup_us, setup_max, back_us, late, att; int status[12]; bool fix; unsigned fixed, fix_tries; int64_t plain; } ctx =
-    { .att_min = 98, .lead = 1700, .fix = true };
+enum { MAX_SYM = 64, MAX_UPD = 128 };            // frequency steps per symbol: 2 per chip, so always 1920/13 CPU cycles each
+static uint8_t plan[MAX_SYM]; static int plan_n, plan_upd = MAX_UPD;
+static uint32_t tone_up[MAX_UPD], tone_down[MAX_UPD];
+static void plan_packet(const uint8_t pkt[8]) {
+    int n = 0; plan_upd = 2 << rp->sf;
+    while (n < rp->preamble) plan[n++] = 0;
+    plan[n++] = 8; plan[n++] = 16; plan[n++] = 64; plan[n++] = 64; plan[n++] = 65; plan[n++] = 1; plan[n++] = 1;   // sync word, 2.25 down, 2 fixed
+    plan_n = n + encode_li_any(pkt, plan + n, rp->sf, rp->cr);
+}
+static struct { bool on; int att_min, shift; unsigned setups; int setup_us, setup_max, back_us, late, att; int status[12]; bool fix; unsigned fixed, fix_tries; int64_t plain; } ctx =
+    { .att_min = 98, .fix = true };
 
 static void prep_tones(uint32_t base) {
     float eu = 0, ed = 0;
-    for (int j = 0; j < UPD; j++) {
-        const float f = 812.5f * ((j + .5f) / UPD - .5f);
+    for (int j = 0; j < plan_upd; j++) {
+        const float f = 812.5f * ((j + .5f) / plan_upd - .5f);
         const float xu = (2400.f + f) / 156.25f + eu, xd = (2400.f - f) / 156.25f + ed;
         const int ku = (int)floorf(xu + .5f), kd = (int)floorf(xd + .5f);
         eu = xu - ku; ed = xd - kd;
         tone_up[j] = base | (ku & 1023); tone_down[j] = base | (kd & 1023);
     }
 }
-// 1920/13 CPU cycles per frequency step, 5408 steps. Returns the worst lateness in cycles.
+// 1920/13 CPU cycles per frequency step. Returns the worst lateness in cycles.
 static int IRAM_ATTR tone_play(uint32_t dl, uint32_t off) {
-    unsigned rem = 0; int worst = 0;
-    for (unsigned n = 0; n < NSYM; n++) {
-        const unsigned code = plan[n], len = code == 65 ? UPD / 4 : UPD, at = code >= 64 ? 0 : 2 * code;
+    unsigned rem = 0; int worst = 0; const unsigned upd = plan_upd, syms = plan_n;
+    for (unsigned n = 0; n < syms; n++) {
+        const unsigned code = plan[n], len = code == 65 ? upd / 4 : upd, at = code >= 64 ? 0 : 2 * code;
         const uint32_t *t = code >= 64 ? tone_down : tone_up;
         for (unsigned j = 0; j < len; j++) {
-            const uint32_t v = t[(j + at) & (UPD - 1)]; int late;
+            const uint32_t v = t[(j + at) & (upd - 1)]; int late;
             while ((late = (int32_t)(esp_cpu_get_cycle_count() - dl)) < 0) {}
             *(volatile uint32_t *)TONE1 = v;
             if (late > worst) worst = late;
