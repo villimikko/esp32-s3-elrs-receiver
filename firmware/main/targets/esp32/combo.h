@@ -99,7 +99,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     ch=40;
 #endif
     int64_t sfd=ref+(int64_t)(slot-nref)*4000;
-    if (sfd-now>(tune.dual ? clean_plan_dual : clean_plan) || sfd-now<3000) return false;
+    if (sfd-now>(tune.dual ? clean_plan_dual : clean_plan) || sfd-now<1732+clean_lead+100) return false;   // must leave time for the radio setup
     history_t snap;
     bool blocked;
     portENTER_CRITICAL(&dual.mux);

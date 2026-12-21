@@ -68,6 +68,8 @@ static void uplink_data(history_t *h, unsigned index) {
     h->ul_confirm = !h->ul_confirm; h->ul_count++;
 }
 
+static uint32_t clean_pos[17];          // packets received per position in the telemetry cycle (ratios up to 1:16), [16] = SYNC cycles
+
 static void record_frame(history_t *h, const uint8_t p[8], int32_t slot, int64_t stamp,
                          unsigned base, uint8_t uid4, uint8_t uid5, int expected_index,
                          int rssi, int snr_q4, int latency) {
@@ -83,6 +85,7 @@ static void record_frame(history_t *h, const uint8_t p[8], int32_t slot, int64_t
         h->model = mm ? ~mm & 63 : 255;                      // Model Match: ~model number is hidden in the last UID byte
         h->sync_slot = slot; h->sync_time = stamp; h->match_count++;
     }
+    if (h->denom && h->denom <= 16) { clean_pos[slot & (h->denom - 1)]++; if (type == 2) clean_pos[16]++; }
     if (type == 3) return;
     if (type == 1) { if (!h->ul_next) h->ul_next = 1; uplink_data(h, p[1] & 127); }
     int advance = slot - h->last_slot;

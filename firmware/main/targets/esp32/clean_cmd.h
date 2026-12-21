@@ -62,6 +62,11 @@ static void clean_poll(void) {
     if (sscanf(l,"TXSIMD %d",&part)==1) { elrs_simd_dechirp=part!=0; ELRS_REPLY("TXOK simd\n"); return; }
     if (sscanf(l,"TXONCE %d",&part)==1) { clean_tune_once=part!=0; ELRS_REPLY("TXOK once\n"); return; }
     if (sscanf(l,"TXSKIP %d",&part)==1) { clean_skip=part!=0; ELRS_REPLY("TXOK skip\n"); return; }
+    if (!strcmp(l,"TXM?")) {     // packets per position after the last reply slot, then cleared
+        char o[260]; int n=snprintf(o,sizeof o,"TXS pos");
+        for (int i=0; i<16; i++) n+=snprintf(o+n,sizeof o-n," %u",(unsigned)clean_pos[i]);
+        memset(clean_pos,0,sizeof clean_pos); ELRS_REPLY("%s\n",o); return;
+    }
     if (!strcmp(l,"TXK?")) {
         char o[260]; int n=snprintf(o,sizeof o,"TXS late lat=%d exact=%d",(int)clean_lat,clean_exact);
         for (int i=0; i<8; i++) n+=snprintf(o+n,sizeof o-n," %u/%u",(unsigned)clean_late_hist[0][i],(unsigned)clean_late_hist[1][i]);
@@ -124,7 +129,7 @@ static void clean_poll(void) {
     if (sscanf(l,"TXSETTLE %d",&us)==1 && us>=100 && us<=3000) { clean_settle=us; ELRS_REPLY("TXOK settle\n"); return; }
     if (sscanf(l,"TXPLAN %d",&us)==1 && us>=4500 && us<=12000) { clean_plan=us; ELRS_REPLY("TXOK plan\n"); return; }
     if (sscanf(l,"TXPLAND %d",&us)==1 && us>=4500 && us<=17000) { clean_plan_dual=us; ELRS_REPLY("TXOK pland\n"); return; }
-    if (sscanf(l,"TXE %d",&us)==1 && us>=1500 && us<=2300) { clean_lead=us; ELRS_REPLY("TXOK lead\n"); return; }
+    if (sscanf(l,"TXE %d",&us)==1 && us>=1500 && us<=3500) { clean_lead=us; ELRS_REPLY("TXOK lead\n"); return; }
     if (sscanf(l,"TXG %d",&us)==1 && us>=30 && us<=82) {
         gain_code=us; gain_applied=false; rx_ready=false; prepare_rx(); elrs_tuned_mhz=0;
         ELRS_REPLY(gain_applied ? "TXOK gain\n" : "TXERR gain\n"); return;

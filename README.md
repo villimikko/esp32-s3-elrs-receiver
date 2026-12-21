@@ -21,6 +21,11 @@ One indoor bench; signal levels are the S3's uncalibrated RSSI.
 
 After boot it locks in about 13 s; after a drop it locks again in about 0.6 s.
 
+With a stock **RadioMaster Boxer** (ELRS 4.x, same room, 250 Hz, telemetry 1:16) the S3 received 218 of the 234 control packets/s
+sent while replying; none of 1645 replies failed to start and 243 of 249 data replies were acknowledged (about 1.7 minutes). It follows the
+telemetry ratio and confirms uplink data. With Model Match on, it reads the radio's receiver number and reports a match after
+`MODEL n`; how the radio shows this has not been checked. The S3 firmware is 250 Hz only.
+
 Other chips:
 
 - **Classic ESP32** ([firmware-classic](firmware-classic)): also a working two-way link. 238 packets/s while replying, 444 of 450 data replies acknowledged in 5
@@ -35,8 +40,7 @@ Other chips:
   | 500 Hz, 1:16 | about 400 of 469 sent | 243 of 252 (first minute) |
 
   It finds the rate (250 or 500 Hz) by itself, follows the telemetry ratio and confirms uplink data, so the radio's ELRS Lua
-  script works normally. Model Match (`MODEL n`) is written but not tested. The S3 firmware
-  has the same telemetry ratio, uplink confirmation and Model Match code, **not yet tested with a radio**; it is 250 Hz only.
+  script works normally. Model Match (`MODEL n`) is written but not tested on the classic.
   The classic sends demo telemetry: a moving battery voltage and a flight mode text.
 - **ESP32-C3:** receives about 40 packets/s (one core, no floating point). It sent complete ELRS-format test packets that
   decoded correctly from raw S3 recordings, but it has not answered a real transmitter.

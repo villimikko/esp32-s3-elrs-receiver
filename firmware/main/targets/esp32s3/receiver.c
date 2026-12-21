@@ -235,7 +235,7 @@ static bool capture(unsigned n, unsigned divider, unsigned format) {
 #include "esp_heap_caps.h"
 #include "freertos/queue.h"
 static void elrs_replyf(const char *fmt, ...) {
-    char text[300]; va_list ap; va_start(ap, fmt);
+    char text[640]; va_list ap; va_start(ap, fmt);
     int len = vsnprintf(text, sizeof text, fmt, ap); va_end(ap);
     if (len > 0) (void)burst_serial_send(text, len < (int)sizeof text ? (size_t)len : sizeof text - 1);
 }
