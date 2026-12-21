@@ -31,8 +31,8 @@ Other chips:
 
   | Rate, telemetry ratio | Uplink packets/s while replying | Data replies acknowledged |
   |---|---:|---:|
-  | 250 Hz, 1:16 | about 218 | 97 % |
-  | 500 Hz, 1:16 | about 400 of 469 sent | 95 % (first minute) |
+  | 250 Hz, 1:16 | about 216 of 234 sent | 295 of 301 (1.7 minutes) |
+  | 500 Hz, 1:16 | about 400 of 469 sent | 243 of 252 (first minute) |
 
   It finds the rate (250 or 500 Hz) by itself, follows the telemetry ratio and confirms uplink data, so the radio's ELRS Lua
   script works normally. Model Match (`MODEL n`) is written but not tested. The S3 firmware does not have these yet: it needs 250 Hz, ratio
