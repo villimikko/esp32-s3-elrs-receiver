@@ -21,13 +21,13 @@ One indoor bench; signal levels are the S3's uncalibrated RSSI.
 
 After boot it locks in about 13 s; after a drop it locks again in about 0.6 s.
 
-Other chips, receive only: **classic ESP32** about 120 packets/s (both cores, hopping), **ESP32-C3** about 40 (one
-core, no floating point).
+Other chips (bench results, code not in this repo yet):
 
-Transmit on them is a bench probe so far, with no telemetry link and no code here. Both sent complete ELRS-format test
-packets that decoded correctly, CRC included, from raw recordings made on the S3: the **C3** by playing raw IQ from SRAM
-like the S3 (one floor away), the **classic ESP32** by stepping its tone generator in software (same room; we found no
-working IQ playback on it). Neither has yet answered a real ELRS transmitter.
+- **Classic ESP32:** also a working two-way link. 238 packets/s while replying, 444 of 450 data replies acknowledged in 5
+  minutes (strong signal, remote one floor up). It cannot play IQ samples as far as we found, so it makes the LoRa chirps by
+  stepping the PHY's tone generator in software. Weak signal is not compared yet.
+- **ESP32-C3:** receives about 40 packets/s (one core, no floating point). It sent complete ELRS-format test packets that
+  decoded correctly from raw S3 recordings, but it has not answered a real transmitter.
 
 ## How it works
 
@@ -73,6 +73,7 @@ idf.py -C firmware -p /dev/ttyACM0 flash
 - [ExpressLRS](https://github.com/ExpressLRS/ExpressLRS) (GPL-3.0): the protocol.
 - [LoRa-Long-Interleaver](https://github.com/lvttt/LoRa-Long-Interleaver) and [gr-lora_sdr](https://github.com/tapparelj/gr-lora_sdr): LoRa decoding references.
 - [esp32-iq-tx](https://github.com/whstudio123/esp32-iq-tx) and [esp32-sdr-trx](https://github.com/jochenhammes/esp32-sdr-trx/tree/research/iq-tx): S3 transmit setup and timing.
+- [esp32-classic-zigbee](https://github.com/Bezouro/esp32-classic-zigbee): stepping the classic ESP32's tone generator to modulate; our classic transmitter uses the same technique.
 - [esp-dsp](https://github.com/espressif/esp-dsp) (Apache-2.0): included component.
 - Earlier LoRa without a LoRa chip: [LORA32](https://github.com/lozaning/LORA32) (LoRa-style messaging on the S3's
   Wi-Fi radio, own framing), [zsdr](https://github.com/cyber-murmel/zsdr) (ESP32-S3 talking both ways with an SX1280),
@@ -85,7 +86,7 @@ idf.py -C firmware -p /dev/ttyACM0 flash
 ## How this was made
 
 A hobby project developed with AI help. **Claude Opus 5.5** (Anthropic, Claude Code) wrote most of the code and ran
-the bench tests; **Opus 5.6** did the classic ESP32 transmit probe. Reviews came from **GPT-6.3 Astra** (OpenAI), **Gemini 4 Neon** (Google), **DeepSeek V4 Pro** and
+the bench tests; **Opus 5.6** did the classic ESP32 link and the C3 transmit test. Reviews came from **GPT-6.3 Astra** (OpenAI), **Gemini 4 Neon** (Google), **DeepSeek V4 Pro** and
 **DeepSeek Flash 4.1 (1214)**. Disputed points were settled by measurement.
 
 ## License
