@@ -133,11 +133,11 @@ static float slow_metric(const int16_t *q, int ny, int t, int sf, int more) {
 }
 static bool slow_decode(const int16_t *q, int ny, const slow_fmt_t *f, int t_fix, int win, slow_out_t *o) {
     static const uint8_t cw[16] = {0x00, 0xd1, 0x72, 0xa3, 0xb4, 0x65, 0xc6, 0x17, 0xe8, 0x39, 0x9a, 0x4b, 0x5c, 0x8d, 0x2e, 0xff};
-    const int sf = f->sf, M = 1 << sf, N = 2 * M, st = N / 16, nib = 2 * f->nb, total = f->cr * nib;
+    const int sf = f->sf, M = 1 << sf, N = 2 * M, st = sf < 7 && win >= N / 2 ? N / 8 : N / 16, nib = 2 * f->nb, total = f->cr * nib;
     if (!slow_init(sf)) return false;
     slow_level(q, ny);
     // coarse scan, then a triangle through the best three points: the energy falls off linearly with the timing error
-    float m[48]; int n = 0, bi = 0; const int half = win / st;
+    float m[48]; int n = 0, bi = 0; const int half = (sf < 7 && win > N / 2 ? N / 2 : win) / st;       // SF5/6: the energy repeats with every symbol, see below
     for (int k = -half; k <= half && n < 48; k++, n++) { m[n] = slow_metric(q, ny, t_fix + k * st, sf, sf >= 7 ? 0 : win > 2 * st ? 2 : 3); if (m[n] > m[bi]) bi = n; }
     int t = t_fix + (bi - half) * st;
     if (bi > 0 && bi < n - 1) {
@@ -149,6 +149,17 @@ static bool slow_decode(const int16_t *q, int ny, const slow_fmt_t *f, int t_fix
       const float slope = b - (a < c ? a : c); if (a > b && a > c) t -= d; else if (c > b) t += d; else if (slope > 0) t += (int)lrintf(.5f * d * (c - a) / slope); }
     // one sample moves the tone by half a bin: take the start where the reference chirps sit on a bin, not between two
     const int ra = sf >= 7 ? -17 * N / 4 : 0, step = sf >= 7 ? 8 : 0;         // first reference chirp; the second one's value is this much higher
+    // SF5/6: which symbol is the first? The one that starts a pair with the same value, clear both times.
+    if (sf < 7 && win > N / 2) {
+        float pb = -1; int go = 0;
+        for (int u = -1; u <= 1; u++) {
+            const int a = t + u * N; if (a < t_fix - win || a > t_fix + win) continue;
+            float x, y; const int j = slow_sym(q, ny, a, sf, true, &x), k = slow_sym(q, ny, a + N, sf, true, &y), d = (j - k) & (M - 1);
+            const float v = j < 0 || k < 0 ? 0 : (x < y ? x : y) * (d < 2 || d == M - 1 ? 3 : 1);
+            if (v > pb) { pb = v; go = u; }
+        }
+        t += go * N;
+    }
     float r1 = 0, r2 = 0, rb = -1; int k1 = -1, k2 = -1; const int tc = t;
     for (int d = -1; d <= 1; d++) {
         float a, b; const int x = slow_sym(q, ny, tc + d + ra, sf, true, &a), y = slow_sym(q, ny, tc + d + ra + N, sf, true, &b);
