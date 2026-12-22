@@ -42,7 +42,7 @@ static void clean_poll(void) {
     if (sscanf(l,"TXRATE %d",&part)==1) {
         bool ok=part==0;
         for (unsigned i=0; i<sizeof elrs_rates/sizeof *elrs_rates; i++) ok|=elrs_rates[i].code==part;
-        if (ok) rate_force=part;
+        if (ok) { rate_force=part; clock_diff=0; }     // forgets the clock difference, so that a test starts from nothing
         ELRS_REPLY(ok ? "TXOK rate\n" : "TXERR rate\n"); return;
     }
     if (!strcmp(l,"TXQUIT")) { clean_quit=true; ELRS_REPLY("TXOK quit\n"); return; }

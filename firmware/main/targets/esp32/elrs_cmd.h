@@ -516,7 +516,7 @@ static void clean_send(int ok, const elrs_job_t *j, const elrs_lora_decode_t *d)
     clean_dump--;
 }
 static flrc_out_t flrc_seen;
-int flrc_text(char *h, int n) { const flrc_out_t f = flrc_seen; return snprintf(h, n, "TXS flrc clear=%.2f cfo=%.0fkHz cost=%d filter1=%uus filter2=%uus want=%d\n", (double)f.clear, (double)(f.cfo * 1e-3f), f.cost, (unsigned)(stream_cost[0]/240), (unsigned)(stream_cost[1]/240), stream_want); }
+int flrc_text(char *h, int n) { const flrc_out_t f = flrc_seen; return snprintf(h, n, "TXS flrc clear=%.2f cfo=%.0fkHz cost=%d filter1=%uus filter2=%uus wait=%uus want=%d\n", (double)f.clear, (double)(f.cfo * 1e-3f), f.cost, (unsigned)(stream_cost[0]/240), (unsigned)(stream_cost[1]/240), (unsigned)(stream_cost[2]/240), stream_want); }
 static int place_hits[3], place_hop[3], trial, trial_ok;        // locking on without a SYNC packet
 // How much longer the transmitter's slot is than ours (two crystals), as a fraction. Learned at any rate, needed where seconds pass between packets.
 static int64_t clock_at; static int32_t clock_n;
@@ -591,7 +591,8 @@ static void dual_worker(void *arg) {
                         if (j.cand >= 0) {              // a strong transmitter leaks into wrong channels now and then: ask for two different hops
                             const int hop = j.n_slot >> rp->hop;
                             if (hop != place_hop[j.cand]) { place_hop[j.cand] = hop; place_hits[j.cand]++; }
-                            if (place_hits[j.cand] >= 2) { dual.idx_ref = 80 * j.cand; dual.nonce_stage = 2; dual.locked = true; dual.lock_t = j.t0; clean_synclocks++; trial = 32; trial_ok = 0; }
+                            if (place_hits[j.cand] >= 2) {      // count from this packet on: the first one is up to seconds old, and the clocks differ
+                                dual.idx_ref = (80 * j.cand + hop - (dual.n_ref >> rp->hop)) % 240; dual.n_ref = j.n_slot; dual.t_ref = j.t0 + (int64_t)(d[0].t_sfd / SPS); dual.nonce_stage = 2; dual.locked = true; dual.lock_t = j.t0; clean_synclocks++; trial = 32; trial_ok = 0; }
                             else got = false;
                         } else { memset(place_hits, 0, sizeof place_hits); place_hop[0] = place_hop[1] = place_hop[2] = -1; dual.t_ref = j.t0 + (int64_t)(d[0].t_sfd / SPS); dual.n_ref = nonce; dual.nonce_stage = 1; got = false; }
                         portEXIT_CRITICAL(&dual.mux); sfd_only_hit = false;
@@ -599,6 +600,8 @@ static void dual_worker(void *arg) {
                     d[0].have_payload = got;
                 }
             }
+            // The first packet may have leaked in from the next channel; then none of the 3 places is right. The right one answers every third hop.
+            if (!got && !j.locked && j.cand >= 0 && (j.n_slot >> rp->hop) - (dual.n_ref >> rp->hop) >= 9) dual.fail_run = 1000;
             if (j.locked && trial) {                    // the first 32 slots after the lock: at least half must arrive
                 trial_ok += got;
                 if (!--trial && trial_ok < 16) {
@@ -1095,8 +1098,8 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             // decode every slot there until a SYNC packet gives the place in the hop sequence.
             int64_t now = esp_timer_get_time(), t_start = now; clean_t_plan = now; int32_t n = 0; int ch = 40;
             const int N = 2 << rp->sf; int want = rp->slow == 2 ? rp->us * 13 / 8 + 650 : rp->sf < 7 ? 5200 : rp->sf == 7 ? 9472 : 14000; j.early = 0; j.cand = -1;
-            const bool sf5 = rp->slow == 1 && rp->sf == 5;           // too fast for one after the other: record the next one while core 1 decodes
-            int tk[2], held = sf5 && locked ? 1 : nbuf; for (int q = 0; q < held; q++) xQueueReceive(dual_free, &tk[q], portMAX_DELAY);
+            const bool two = rp->pipe;           // too fast for one after the other: record the next one while core 1 decodes
+            int tk[2], held = two && locked ? 1 : nbuf; for (int q = 0; q < held; q++) xQueueReceive(dual_free, &tk[q], portMAX_DELAY);
             portENTER_CRITICAL(&dual.mux);
             phase = dual.phase; locked = dual.locked; const int stage = dual.nonce_stage; t_ref = dual.t_ref; n_ref = dual.n_ref; idx_ref = dual.idx_ref;
             portEXIT_CRITICAL(&dual.mux);

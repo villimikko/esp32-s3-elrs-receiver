@@ -18,16 +18,18 @@ static float stream_score; static int stream_dbg[6];
 typedef struct { volatile unsigned in, out; volatile int end; volatile bool fin; unsigned start; int want, late; int64_t t0; int16_t rssi, snr_q4; } stream_ctx_t;
 // in: pairs written, out: oldest still needed, start: ring position of pair 0; end: 0 running, 1 complete, -1 failed; fin: core 1 needs nothing more
 static stream_ctx_t stream_c[2]={{.fin=true},{.fin=true}}; static int stream_cur, stream_want;
-#define STREAM_BIG_RING ((int16_t *)0x3fcb4000u)         // 8192 + KEEP pairs; leaves 4096 pairs for the result, enough for SF5
+enum { STREAM_BIG=8192, STREAM_PIPE=STREAM_MAXQ-STREAM_BIG-STREAM_KEEP };      // large ring at the end of the memory; what is left for the result is enough for 333 and 150 Hz
+#define STREAM_BIG_RING (STREAM_Q+2*STREAM_PIPE)
 static int16_t stream_small[2*(STREAM_RING+STREAM_KEEP)] __attribute__((aligned(16)));
 static int16_t *stream_ring=stream_small; static unsigned stream_size=STREAM_RING;
-static int16_t stream_state[8] __attribute__((aligned(16))); static bool stream_begun; static uint32_t stream_cyc[2], stream_cost[2];
+static int16_t stream_state[8] __attribute__((aligned(16))); static bool stream_begun; static uint32_t stream_cyc[3], stream_cost[3];      // time in filter 1, filter 2, waiting for room
 static void IRAM_ATTR stream_feed(const uint32_t *w, int blocks) {       // core 0; blocks of 4 samples, 16-byte aligned
     stream_ctx_t *const c=&stream_c[stream_cur], *const o=&stream_c[!stream_cur];
     if (!stream_begun && blocks>0) { int16_t skip[2]; elrs_vec_stage1_part(w,skip,1,stream_state); w+=4; blocks--; stream_begun=true; }      // no history yet
     while (blocks>0) {
-        const unsigned pos=c->start+c->in, at=pos&(stream_size-1); int n=stream_size-at, room;
-        while ((room=(int)(stream_size-(pos-(o->fin ? c->start+c->out : o->start+o->out))))<32) {}
+        const unsigned pos=c->start+c->in, at=pos&(stream_size-1); int n=stream_size-at, room; uint32_t waited=0;
+        while ((room=(int)(stream_size-(pos-(o->fin ? c->start+c->out : o->start+o->out))))<32) { if (!waited) waited=esp_cpu_get_cycle_count()|1; }
+        if (waited) stream_cyc[2]+=esp_cpu_get_cycle_count()-waited;
         if (n>blocks) n=blocks;
         if (n>room) n=room;
         if (n>128) n=128;
@@ -60,9 +62,9 @@ static int IRAM_ATTR stream_edge(const uint32_t *p, int at) {            // samp
 static void stream_mark(uint32_t *p, int at) { for (int k=0; k<WHOLE_GUARD; k++) p[at+k]=WHOLE_MARK; }
 // Records for `want` samples of STREAM_Q; core 1 must be in stream_filter(). Returns false on failure.
 static void stream_start(int want, int ctx, bool big) {     // ring size changes only while core 1 is idle
-    const int most=big ? 4096 : STREAM_MAXQ; stream_ctx_t *const c=&stream_c[ctx], *const o=&stream_c[!ctx]; const unsigned next=(o->start+o->in+15)&~15u;
+    const int most=big ? STREAM_PIPE : STREAM_MAXQ; stream_ctx_t *const c=&stream_c[ctx], *const o=&stream_c[!ctx]; const unsigned next=(o->start+o->in+15)&~15u;
     stream_want=want>most ? most : want; stream_cur=ctx; stream_begun=false; memset(stream_state,0,16); stream_cost[0]=stream_cyc[0]; stream_cyc[0]=0;
-    stream_ring=big ? STREAM_BIG_RING : stream_small; stream_size=big ? 8192 : STREAM_RING;
+    stream_ring=big ? STREAM_BIG_RING : stream_small; stream_size=big ? STREAM_BIG : STREAM_RING; stream_cost[2]=stream_cyc[2]; stream_cyc[2]=0;
     c->want=stream_want; c->in=c->out=0; c->end=0; c->start=next; __asm__ volatile("memw" ::: "memory"); c->fin=false;
 }
 static bool IRAM_ATTR stream_capture(void) {
