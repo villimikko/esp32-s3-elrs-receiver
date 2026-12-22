@@ -4,8 +4,9 @@
 enum { CLEAN_RING = 3151 + 3120, CLEAN_TMAX = 160 };
 _Static_assert(0x9400 + CLEAN_RING*4 <= 0x10000, "chirp table exceeds bank 0");
 #define CLEAN_BANK1 ((uint32_t *)0x3fcc0000u)   // acquisition buffer, unused while locked
+enum { SF5_TAPER = 40 };          // soft edge in samples at 500 Hz (tune.taper is for 250 Hz)
 static uint16_t clean_win[CLEAN_TMAX];
-static const uint32_t clean_conj __attribute__((aligned(16))) = 0x3ffu << 10;
+static DRAM_ATTR const uint32_t clean_conj __attribute__((aligned(16))) = 0x3ffu << 10;
 
 static void prep_chirps(void) {
     clean_amp=clean_dyn && clean_steps[clean_step]<tune.amp ? clean_steps[clean_step] : tune.amp;
@@ -22,8 +23,9 @@ static void prep_chirps(void) {
         if (q<-511) q=-511;
         WAVES[n]=(i&1023u)|((q&1023u)<<10);
     }
-    for (int k=0; k<tune.taper; k++)
-        clean_win[k]=lrintf(256*(.5f-.5f*cosf((float)M_PI*(k+.5f)/tune.taper)));
+    const int taper=rp->sf==5 ? SF5_TAPER : tune.taper;
+    for (int k=0; k<taper; k++)
+        clean_win[k]=lrintf(256*(.5f-.5f*cosf((float)M_PI*(k+.5f)/taper)));
 }
 
 // One call per data reply: was it confirmed? About 60 percent are, even at full level.
@@ -71,6 +73,18 @@ static void IRAM_ATTR clean_fill(uint32_t *d, unsigned code, unsigned len, bool 
     }
     __asm__ volatile("memw" ::: "memory");
 }
+// 500 Hz leaves too little time between symbols: work out the soft edges of the next one while this one plays, then only copy.
+// SF5 uses only the first 2400 words of the chirp table, so its end is free for them.
+#define clean_edge ((uint32_t (*)[CLEAN_TMAX])(WAVES+CLEAN_RING-2*CLEAN_TMAX))
+static void IRAM_ATTR clean_edges(unsigned code, unsigned len) {
+    const uint32_t *s=WAVES+(code>=64 ? 0 : (((code*640+6)/13+2)&~3u)), x=code>=64 ? clean_conj : 0;
+    for (int k=0; k<SF5_TAPER; k++) { clean_edge[0][k]=clean_scale(s[k]^x,clean_win[k]); clean_edge[1][k]=clean_scale(s[len-1-k]^x,clean_win[k]); }
+}
+static void IRAM_ATTR clean_fill_fast(uint32_t *d, unsigned code, unsigned len) {
+    clean_copy(d,WAVES+(code>=64 ? 0 : (((code*640+6)/13+2)&~3u)),len,code>=64);
+    for (int k=0; k<SF5_TAPER; k++) { d[k]=clean_edge[0][k]; d[len-1-k]=clean_edge[1][k]; }
+    __asm__ volatile("memw" ::: "memory");
+}
 #ifdef COMBO_RF_ONCE
 static inline void IRAM_ATTR clean_dac_start(unsigned len) {
     REG_WRITE(COMBO_DAC_REG,len-1);
@@ -85,7 +99,7 @@ static int IRAM_ATTR clean_dac_wait(uint32_t start, unsigned len) {
 }
 #endif
 
-static int IRAM_ATTR combo_play(uint32_t first, bool rf) {
+static __attribute__((noinline)) int IRAM_ATTR combo_play(uint32_t first, bool rf) {     // noinline: inlined, it would run from flash
 #ifdef COMBO_RF_ONCE
     if (!rf) return -8;
     const bool dual=tune.dual && clean_dual_ok && rp->sf==6;
@@ -101,7 +115,8 @@ static int IRAM_ATTR combo_play(uint32_t first, bool rf) {
         if (plan[n]==65) { if (dual) len[items-1]+=784; quarters++; continue; }
         code[items]=plan[n]; len[items]=ns; at[items++]=quarters; quarters+=4;
     }
-    clean_fill(buf[0],code[0],len[0],true,!dual);
+    const bool sf5=rp->sf==5;
+    if (sf5) { clean_edges(code[0],len[0]); clean_fill_fast(buf[0],code[0],len[0]); } else clean_fill(buf[0],code[0],len[0],true,!dual);
     for (unsigned k=0; k<items; ++k) {
         const unsigned b=k&1;
         const uint32_t target=first+(at[k]*period*6u+26)/52;
@@ -116,14 +131,15 @@ static int IRAM_ATTR combo_play(uint32_t first, bool rf) {
         clean_dac_start(len[k]);
         const bool more=k+1<items;
         if (dual && more) clean_fill(buf[b^1],code[k+1],len[k+1],false,k+2==items);
+        if (sf5 && more) clean_edges(code[k+1],len[k+1]);
         const int filled=esp_cpu_get_cycle_count()-start;
-        if (dual && more && filled>clean_fill_max) clean_fill_max=filled;
+        if ((dual || sf5) && more && filled>clean_fill_max) clean_fill_max=filled;
         const int r=clean_dac_wait(start,len[k]);
         ended=esp_cpu_get_cycle_count();
         const int over=(int)(esp_cpu_get_cycle_count()-start)-(int)len[k]*6;
         if (over>clean_dac_over) clean_dac_over=over;
         if (r) { clean_fail_at=k; return r; }
-        if (!dual && more) clean_fill(buf[0],code[k+1],len[k+1],true,true);
+        if (!dual && more) { if (sf5) clean_fill_fast(buf[0],code[k+1],len[k+1]); else clean_fill(buf[0],code[k+1],len[k+1],true,true); }
     }
     while ((int32_t)(esp_cpu_get_cycle_count()-first)<(int)((quarters*period*6u+26)/52)) {}
     return 0;

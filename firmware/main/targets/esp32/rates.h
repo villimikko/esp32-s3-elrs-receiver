@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Packet rates (ExpressLRS 4.0, 2.4 GHz LoRa, 8-byte packets, 812.5 kHz). The receiver tries them in turn until it finds the link.
 #pragma once
+#include "esp_attr.h"
 typedef struct {
     int us, hz, code;            // packet interval, rate, rate number in SYNC packets
     int sf, cr, preamble;        // spreading factor, coding 4/cr (long interleaver), preamble symbols
@@ -9,7 +10,7 @@ typedef struct {
     int launch, lead;            // reply: starts this long before the slot's uplink SFD would; `lead` is not used on the S3 (clean_lead)
 } elrs_rate_t;
 // launch: an ELRS receiver transmits 200 us after the end of the previous uplink slot's packet
-static const elrs_rate_t elrs_rates[] = {
+static DRAM_ATTR const elrs_rate_t elrs_rates[] = {          // in RAM: used between symbols while sending
     {4000, 250, 27, 6, 8, 14, 216.6f, -64, 72, 16380, 1732, 0},
     {2000, 500, 29, 5, 6, 12, 108.3f, -32, 36, 14400,  844, 0},      // all 20 payload symbols
 };

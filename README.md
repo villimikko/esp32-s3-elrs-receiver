@@ -21,10 +21,15 @@ One indoor bench; signal levels are the S3's uncalibrated RSSI.
 
 After a reset it locked in 5–26 s (15 of 15 tries, Boxer in the same room); after a drop it locks again in about 0.6 s.
 
-With a stock **RadioMaster Boxer** (ELRS 4.x, same room, 250 Hz, telemetry 1:16) the S3 received 234 of the 234 control packets/s
-sent while replying; 1129 of 1130 replies were sent and 169 of 172 data replies acknowledged (72 seconds). It follows the telemetry ratio
-and confirms uplink data. With Model Match on, it reads the radio's receiver number and reports a match after `MODEL n`; how the
-radio shows this has not been checked. It also has code for 500 Hz (receive, reply, automatic rate search), **not yet tested at 500 Hz**.
+With a stock **RadioMaster Boxer** (ELRS 4.x, same room, telemetry 1:16), while replying:
+
+| Rate | Uplink packets/s | Replies sent | Data replies acknowledged |
+|---|---:|---:|---:|
+| 250 Hz | 234 of 234 | 1129 of 1130 | 169 of 172 (72 seconds) |
+| 500 Hz | 430 of 469 (468 when only listening) | 1869 of 1873 | 156 of 158 (one minute) |
+
+It finds the rate (250 or 500 Hz) by itself, 26 s after a change in the one timed try, follows the telemetry ratio and confirms uplink
+data. With Model Match on, it reads the radio's receiver number and reports a match after `MODEL n`; how the radio shows this has not been checked.
 
 Other chips:
 

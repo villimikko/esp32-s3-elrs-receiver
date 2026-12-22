@@ -101,8 +101,8 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     int64_t sfd=ref+(int64_t)(slot-nref)*rp->us;
     const bool late=reply_late && tx_quick && rp->hz==250 && !tune.dual;
     if (late!=reply_now) return false;
-    const int lead=reply_now ? LATE_SETUP : clean_lead;
-    if (sfd-now>(reply_now ? 4000 : rp->hz!=250 ? rp->launch+clean_lead+500+rp->us : tune.dual ? clean_plan_dual : clean_plan) || sfd-now<rp->launch+lead+(reply_now ? 0 : 100)) return false;   // must leave time for the radio setup
+    const int lead=reply_now ? LATE_SETUP : tx_quick && rp->hz==500 ? 700 : clean_lead;
+    if (sfd-now>(reply_now ? 4000 : rp->hz!=250 ? rp->launch+lead+500+rp->us : tune.dual ? clean_plan_dual : clean_plan) || sfd-now<rp->launch+lead+(reply_now ? 0 : 100)) return false;   // must leave time for the radio setup
     history_t snap;
     bool blocked;
     portENTER_CRITICAL(&dual.mux);

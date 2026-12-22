@@ -119,20 +119,22 @@ int elrs_lora_stage1_auto(const uint32_t *words, int n, int16_t *dst) {
     }
     return m;
 }
-int elrs_lora_stage23_auto(const int16_t *s1, int m, int16_t *dst, void *fscratch) {
-    static int checks; static float es, ss;
-    if (!elrs_vec_ddc || elrs_vec_s23_permille > 60) return elrs_lora_stage23_q16(s1, m, dst, fscratch);
-    int ny = elrs_vec_stage23(s1, m, dst);
-    if (checks < 20) {
-        int nf = stage23(s1, m, (cf *)fscratch); const cf *f = (const cf *)fscratch;
-        for (int i = 0; i < ny && i < nf; i++) {
-            float a = f[i].r * ELRS_SC16_SCALE, b = f[i].i * ELRS_SC16_SCALE, x = dst[2 * i] - a, y = dst[2 * i + 1] - b;
-            ss += a * a + b * b; es += x * x + y * y;
-        }
-        if (nf != ny) es += 1e12f;
-        if (++checks == 20) elrs_vec_s23_permille = (int)(1000 * sqrtf(es / (ss + 1)));
+// Compare the vector filter with the plain one on fixed noise, once, before the link starts. (On live packets the result depended on
+// timing: a start at 500 Hz could fail it and leave the slow filter on.) Normal here: 81 per mille, the plain filter has more taps.
+void elrs_vec_stage23_check(int16_t *s1, int16_t *dst, void *fscratch) {
+    enum { M = 1200 };
+    uint32_t r = 0x12345678u; float es = 0, ss = 0;
+    for (int i = 0; i < 2 * (M + 40); i++) { r ^= r << 13; r ^= r >> 17; r ^= r << 5; s1[i] = (int16_t)((int)(r & 4095) - 2048); }
+    const int ny = elrs_vec_stage23(s1, M, dst), nf = stage23(s1, M, (cf *)fscratch); const cf *f = (const cf *)fscratch;
+    for (int i = 0; i < ny && i < nf; i++) {
+        float a = f[i].r * ELRS_SC16_SCALE, b = f[i].i * ELRS_SC16_SCALE, x = dst[2 * i] - a, y = dst[2 * i + 1] - b;
+        ss += a * a + b * b; es += x * x + y * y;
     }
-    return ny;
+    elrs_vec_s23_permille = nf != ny || nf < 100 ? 1000 : (int)(1000 * sqrtf(es / (ss + 1)));
+}
+int elrs_lora_stage23_auto(const int16_t *s1, int m, int16_t *dst, void *fscratch) {
+    if (!elrs_vec_ddc || elrs_vec_s23_permille > 150 || elrs_vec_s23_permille < 0) return elrs_lora_stage23_q16(s1, m, dst, fscratch);
+    return elrs_vec_stage23(s1, m, dst);
 }
 
 // Whole packet, 22 symbols: turn the symbol spectra into soft bits (each symbol scaled by its own energy, so a burst counts little),

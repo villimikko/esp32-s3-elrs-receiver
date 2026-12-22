@@ -905,6 +905,9 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
     for (int b0 = 0; b0 < nbuf; b0++) xQueueSend(dual_free, &b0, 0);
     ELRS_REPLY("NOTE buffers=%d\n", nbuf);
     TaskHandle_t worker;
+#ifdef ELRS_STAGE1_SIMD
+    if (split_mode && chbuf[0] && chwork && elrs_vec_s23_permille < 0) elrs_vec_stage23_check((int16_t *)chbuf[0], (int16_t *)ELRS_Q16CH_ADDR, chwork);
+#endif
 #if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
     xTaskCreatePinnedToCore(dual_worker, "elrs_dec", 6144, NULL, 5, &worker, 1);
 #else
