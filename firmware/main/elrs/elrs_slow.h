@@ -191,8 +191,10 @@ static bool slow_decode(const int16_t *q, int ny, const slow_fmt_t *f, int t_fix
     }
     uint8_t w = 255; memset(o->p, 0, sizeof o->p);
     for (int k = 0; k < nib; k++) {
-        float best = -1e9f; int bc = 0;
-        for (int c = 0; c < 16; c++) { float a = 0; for (int i = 0; i < f->cr; i++) a += cw[c] >> i & 1 ? soft[i][k] : -soft[i][k]; if (a > best) { best = a; bc = c; } }
+        // Signs that already form a codeword: no other can score higher. Bits 0-3 of a codeword are its number.
+        float best = -1e9f; int bc = 0; unsigned hard = 0; for (int i = 0; i < f->cr; i++) hard |= (unsigned)(soft[i][k] > 0) << i;
+        if (hard == (cw[hard & 15] & ((1u << f->cr) - 1))) bc = hard & 15;
+        else for (int c = 0; c < 16; c++) { float a = 0; for (int i = 0; i < f->cr; i++) a += cw[c] >> i & 1 ? soft[i][k] : -soft[i][k]; if (a > best) { best = a; bc = c; } }
         o->p[k / 2] |= (uint8_t)(bc << (k & 1 ? 4 : 0));
     }
     for (int j = 0; j < f->nb; j++) { o->p[j] ^= w; w = (uint8_t)(w << 1 | (((w >> 7) ^ (w >> 5) ^ (w >> 4) ^ (w >> 3)) & 1)); }
