@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // generated: 3-stage DDC. stage1 = 2x boxcar(4) 16->4 MS/s; stage2 16-tap FIR 4->2 MS/s; stage3 polyphase 13/16 -> 1.625 MS/s
 #define S2_TAPS 16
 static const float s2_taps[S2_TAPS] = {1.89462928e-05f,-2.27258733e-04f,-8.97331258e-04f,-1.24174347e-03f,3.99309774e-04f,5.11615132e-03f,1.16332540e-02f,1.64486721e-02f,1.64486721e-02f,1.16332540e-02f,5.11615132e-03f,3.99309774e-04f,-1.24174347e-03f,-8.97331258e-04f,-2.27258733e-04f,1.89462928e-05f};

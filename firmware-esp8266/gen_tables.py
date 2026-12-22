@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """gen_tables.py : writes lora_tables.h (13-phase 1.25 -> 0.8125 MS/s interpolator, SF6 chirp, 64-point FFT twiddles)."""
 import numpy as np
 P, Q, NT, FC = 13, 20, 8, 470e3; fs = 1.25e6

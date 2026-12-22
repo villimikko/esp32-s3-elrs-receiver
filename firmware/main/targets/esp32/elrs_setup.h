@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* ELRS binding phrase storage and Wi-Fi setup mode for the ESP-SDR ELRS receiver.
  *
  * UID: same rule as ExpressLRS 4.0 (python/binary_configurator.py, html/binding-panel.js):

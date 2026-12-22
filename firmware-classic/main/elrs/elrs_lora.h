@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // ELRS 2.4 GHz LoRa (SX128x, SF5/SF6, Long-Interleaving 4/6 or 4/8, implicit header)
 // receiver for one 16 MS/s int8 IQ burst (ESP-SDR CAP16 layout: I, -Q).
 // Portable C99, fixed buffers, no malloc: runs on a PC and on the ESP32.

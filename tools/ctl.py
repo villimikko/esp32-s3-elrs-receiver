@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Send one or more TX commands to the S3 test build: ctl.py "TXT?" "TXT 1 3072 ..." """
 import glob, re, serial, sys, time
 def open_s3():

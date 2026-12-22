@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * ESP32-S3 app CPU (core 1) entry for the SPEC worker, used while ESP-IDF
  * runs single-core (CONFIG_FREERTOS_UNICORE): IDF leaves core 1 stalled, and

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Log every S3 reply and count confirmations: replies.py OUT.txt SECONDS_PER_SHIFT [shift_us ...]
 Shifts are interleaved in 6 s blocks so slow changes hit all of them equally."""
 import re, sys, time

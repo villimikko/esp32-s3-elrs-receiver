@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """One-stage receive filter for the classic: 16 MS/s, channel at +fs/4 -> 1.625 MS/s (13 phases, L taps). Same delay as the old
 three-stage filter. Run from the repository root with 32 as the argument. Writes fir_taps.h. Data words are raw << 6 with bit 25 flipped: low half = 64 * I, high half = dumped Q + 512."""
 import re, sys

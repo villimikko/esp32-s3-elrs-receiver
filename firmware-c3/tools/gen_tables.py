@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """gen_tables.py : writes c3_tables.h (13-phase 2.0 -> 0.8125 MS/s interpolator, SF5/SF6 chirps, FFT twiddles)."""
 import numpy as np, os
 P, NT, FC, fs = 13, 8, 470e3, 2.0e6

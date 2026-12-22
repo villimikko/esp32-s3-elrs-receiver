@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Wait for the remote, then log every S3 reply: soak.py OUT.txt MINUTES [MAX_WAIT_MINUTES]. Then: soak.py report OUT.txt"""
 import re, sys, time
 import os; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

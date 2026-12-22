@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "elrs_lora.h"
 #include <math.h>
 #include <string.h>

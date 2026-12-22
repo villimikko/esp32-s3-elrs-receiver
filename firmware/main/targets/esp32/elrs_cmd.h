@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 /* On-chip ELRS LoRa receive benchmark: "ELRS <captures> [sf cr inverted]".
  * Captures 16380 samples at 16 MS/s, screens the ELRS channels inside the window, decodes

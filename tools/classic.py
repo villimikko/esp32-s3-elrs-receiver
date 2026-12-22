@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """classic.py CMD... : talk to the classic link firmware (UART, 2 Mbaud). "sleepN" waits, "reset" restarts the board."""
 import glob, serial, sys, time
 def op():

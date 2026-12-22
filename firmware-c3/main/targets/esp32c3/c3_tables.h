@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // made by gen_tables.py
 #pragma once
 #include <stdint.h>

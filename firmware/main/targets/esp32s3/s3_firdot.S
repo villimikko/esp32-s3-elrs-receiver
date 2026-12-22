@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * ESP32-S3 PIE kernels for the IQS decimating FIR (split I / Q arrays).
  *
