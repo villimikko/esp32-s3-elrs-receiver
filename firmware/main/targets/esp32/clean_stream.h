@@ -5,6 +5,9 @@
 #pragma once
 #define SLOW_MEM 0x3fcbe400u                            // end of bank 0. At these rates the chirp table (WAVES) is not in memory: no replies yet
 #include "elrs_slow.h"
+#define FLRC_WORK ((flrc_work_t *)0x3fcb7000u)          // FLRC recordings are short, so the second half of bank 0 is free
+#define FLRC_ATTR IRAM_ATTR
+#include "elrs_flrc.h"
 #define STREAM_Q  ((int16_t *)0x3fcb0000u)              // result, up to SLOW_MEM
 enum { STREAM_MAXQ=0xe400/4, STREAM_STEP=1000, STREAM_RING=512, STREAM_KEEP=64 };
 static struct { unsigned ok, fail[8]; int us_all, late_min, turns; } stream_st;

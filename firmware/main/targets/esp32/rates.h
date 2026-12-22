@@ -7,7 +7,7 @@ typedef struct {
     int sf, cr, preamble;        // spreading factor, coding 4/cr (long interleaver), preamble symbols
     float aim; int tfix, wide;   // recording start after the SFD start (2.75 symbols), then where the first fixed up-chirp is, wide search
     int ncap;                    // samples at 16 MS/s: both fixed symbols, all payload bits and a little more
-    int nb, hop, slow;           // packet bytes; log2 of the slots per hop; recorded with clean_stream.h
+    int nb, hop, slow;           // packet bytes; log2 of the slots per hop; recorded with clean_stream.h, 2 = FLRC
     int launch, lead;            // reply: starts this long before the slot's uplink SFD would; `lead` is not used on the S3 (clean_lead)
 } elrs_rate_t;
 // launch: an ELRS receiver transmits 200 us after the end of the previous uplink slot's packet
@@ -18,5 +18,11 @@ static DRAM_ATTR const elrs_rate_t elrs_rates[] = {          // in RAM: used bet
     { 6666, 150, 24, 7, 8, 12, -365.1f, 1169, 16, 0,  8, 2, 1, 0, 0},
     {10000, 100, 23, 7, 8, 12, -365.1f, 1169, 16, 0, 13, 2, 1, 0, 0},
     {20000,  50, 21, 8, 8, 12, -680.2f, 2257, 32, 0,  8, 1, 1, 0, 0},      // SF7, SF8: recorded from the sync chirps on
+    // FLRC. The time of a packet is its first known preamble bit. D: every packet is sent 2 or 4 times, in slots of 1 ms;
+    // the transmitter sends the copies up to 40 us apart from an even grid, so the window is wide
+    { 2000, 500, 32, 0, 0, 0,  -55.f, 90, 70, 0, 8, 1, 2, 0, 0},      // F500
+    { 1000, 500, 31, 0, 0, 0,  -55.f, 90, 70, 0, 8, 1, 2, 0, 0},      // D500
+    { 1000, 250, 30, 0, 0, 0,  -55.f, 90, 70, 0, 8, 1, 2, 0, 0},      // D250
+    { 1000,1000, 33, 0, 0, 0,  -55.f, 90, 70, 0, 8, 1, 2, 0, 0},      // F1000, never tested
 };
 static const elrs_rate_t *volatile rp = &elrs_rates[0];
