@@ -1,5 +1,7 @@
 # Bare ESP32 ExpressLRS receiver
 
+**▶ Watch the video: ["We" Made an ESP32 Talk Back to ExpressLRS](https://youtu.be/-Q_I4WU8P2A)** (14 min)
+
 Bare ESP32-S3, classic ESP32, ESP32-C3 and even ESP8266 chips working as **ExpressLRS 2.4 GHz receivers, with no LoRa chip**. They decode stock ELRS 4.0
 control packets from raw samples of the chip's own Wi-Fi radio, follow the frequency hopping, and can **send
 telemetry replies back** that a stock ELRS radio accepts. The ESP32-S3 does this in [ten 2.4 GHz modes](#all-modes-on-the-esp32-s3), from 50 Hz
