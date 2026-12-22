@@ -11,7 +11,7 @@ typedef struct {
     int launch, lead;            // reply: starts this long before the slot's uplink SFD would; `lead` is not used on the S3 (clean_lead)
     bool pipe;                   // record the next packet while the last one is decoded: up to STREAM_PIPE samples
 } elrs_rate_t;
-// launch: an ELRS receiver transmits 200 us after the end of the previous uplink slot's packet
+// launch: an ELRS receiver transmits max(200, interval - 2 * packet time) us after the end of the previous uplink slot's packet
 static DRAM_ATTR const elrs_rate_t elrs_rates[] = {          // in RAM: used between symbols while sending
     {4000, 250, 27, 6, 8, 14, 216.6f, -64, 72, 16380, 8, 2, 0, 1732, 0, false},
     {2000, 500, 29, 5, 6, 12, 108.3f, -32, 36, 14400, 8, 2, 0,  844, 0, false},      // all 20 payload symbols
@@ -21,9 +21,9 @@ static DRAM_ATTR const elrs_rate_t elrs_rates[] = {          // in RAM: used bet
     {20000,  50, 21, 8, 8, 12, -680.2f, 2257, 32, 0,  8, 1, 1, 13413, 0, false},      // SF7, SF8: recorded from the sync chirps on
     // FLRC. The time of a packet is its first known preamble bit. D: every packet is sent 2 or 4 times, in slots of 1 ms;
     // the transmitter sends the copies up to 40 us apart from an even grid, so the window is wide
-    { 2000, 500, 32, 0, 0, 0,  -55.f, 90, 70, 0, 8, 1, 2, 1429, 0, false},      // F500
-    { 1000, 500, 31, 0, 0, 0,  -55.f, 90, 70, 0, 8, 1, 2, 429, 0, false},      // D500
-    { 1000, 250, 30, 0, 0, 0,  -55.f, 90, 70, 0, 8, 1, 2, 0, 0, false},      // D250
+    { 2000, 500, 32, 0, 0, 0,  -55.f, 90, 70, 0, 8, 1, 2, 376, 0, true},      // F500
+    { 1000, 500, 31, 0, 0, 0,  -55.f, 90, 70, 0, 8, 1, 2, 376, 0, true},      // D500
+    { 1000, 250, 30, 0, 0, 0,  -55.f, 90, 70, 0, 8, 1, 2, 0, 0, true},      // D250
     { 1000,1000, 33, 0, 0, 0,  -40.f, 65, 45, 0, 8, 1, 2, 0, 0, true},       // F1000
 };
 static const elrs_rate_t *volatile rp = &elrs_rates[0];

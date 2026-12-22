@@ -8,7 +8,8 @@
 #ifndef WAVE_ATTR
 #define WAVE_ATTR
 #endif
-enum { WAVE_TURN = 512, WAVE_CODES = 72, WAVE_DOWN = -1, WAVE_QUARTER = -2, FLRC_LEAD_BITS = 14, FLRC_AIR_BITS = FLRC_LEAD_BITS + 241 };
+enum { WAVE_TURN = 512, WAVE_CODES = 72, WAVE_DOWN = -1, WAVE_QUARTER = -2, FLRC_LEAD_BITS = 25,      // the SX1280 sends 36; more does not fit in one SRAM bank
+        FLRC_AIR_BITS = FLRC_LEAD_BITS + 241 };
 static void wave_turn(uint32_t *tab, float a, float mi, float mq, float di, float dq) {       // mi, mq, di, dq: correction of the mixer's errors
     const float wc = cosf(6.2831853f / WAVE_TURN), ws = sinf(6.2831853f / WAVE_TURN); float c = a * cosf(3.14159265f / WAVE_TURN), s = a * sinf(3.14159265f / WAVE_TURN);
     for (int k = 0; k < WAVE_TURN; k++) {
@@ -50,21 +51,28 @@ static void wave_flrc_bits(const uint8_t p[11], uint32_t sync, uint8_t r[FLRC_AI
     for (int k = 0; k < 21; k++) b[k] = (uint8_t)(pre[k] - '0');
     for (int k = 0; k < 32; k++) b[21 + k] = (sync >> (31 - k)) & 1;
     for (int i = 0, w = 0; i < 94; i++) { w = (w << 1 | (i < 88 ? p[i >> 3] >> (7 - (i & 7)) & 1 : 0)) & 127; b[53 + 2 * i] = (uint8_t)__builtin_parity(w & 0x6d); b[54 + 2 * i] = (uint8_t)__builtin_parity(w & 0x4f); }
-    for (int k = 0; k < FLRC_LEAD_BITS; k++) r[k] = k & 1;
+    b[53 + 2 * 64] ^= p[8] >> 7;                                            // measured: this code bit does not depend on the first bit of the CRC
+    for (int k = 0; k < FLRC_LEAD_BITS; k++) r[k] = (k ^ FLRC_LEAD_BITS) & 1;
     for (int k = 0; k < 241; k++) r[FLRC_LEAD_BITS + k] = (uint8_t)((k & 1) ^ b[k] ^ (k ? b[k - 1] : 1) ^ 1);
 }
-// MSK, 162.5 kHz up or down, edges rounded like a Gaussian filter with BT = 1. Returns the number of samples (15692).
+// MSK, 162.5 kHz up or down, edges rounded like a Gaussian filter with BT = 1. Returns the number of samples (16369).
 static int WAVE_ATTR wave_flrc(uint32_t *d, const uint8_t r[FLRC_AIR_BITS], float shift_hz, const uint32_t *tab) {
-    static float edge[32]; if (edge[31] == 0) for (int k = 0; k < 32; k++) edge[k] = erff((k + .5f) / 64 / (.1325f * 1.41421356f));       // from the middle of an edge outwards, half a bit
-    const float dev = 162500 * (4294967296.0f / 40e6f), mid = shift_hz * (4294967296.0f / 40e6f); uint32_t ph = 0; int n = 0;
-    for (int k = 0; k < FLRC_AIR_BITS; k++) {
-        const float v = r[k] ? dev : -dev, before = k && r[k - 1] != r[k] ? 0 : v, after = k + 1 < FLRC_AIR_BITS && r[k + 1] != r[k] ? 0 : v;
-        const int a = (k * 800 + 6) / 13, z = ((k + 1) * 800 + 6) / 13;     // 40 MS/s / 0.65 Mb/s = 800 / 13 samples per bit
-        for (int s = 0; s < 32; s++) {                                      // the frequency changes in 64 steps per bit at most
-            const int e = a + (z - a) * (s + 1) / 32; const float x = s < 16 ? (before != 0 ? v : v * edge[2 * s + 1]) : (after != 0 ? v : v * edge[63 - 2 * s]);
-            const uint32_t inc = (uint32_t)(int32_t)(x + mid); while (n < e) { d[n++] = tab[ph >> 23]; ph += inc; }
+    enum { STEPS = 8 };                                                     // per half bit with an edge
+    const float dev = 162500 * (4294967296.0f / 40e6f), mid = shift_hz * (4294967296.0f / 40e6f); uint32_t ph = 0, inc[2][STEPS]; uint32_t *o = d;
+    for (int k = 0; k < STEPS; k++) {                                       // from the middle of an edge outwards
+        const float x = erff((k + .5f) / (2 * STEPS) / (.1325f * 1.41421356f)); inc[0][k] = (uint32_t)(int32_t)(mid - dev * x); inc[1][k] = (uint32_t)(int32_t)(mid + dev * x);
+    }
+    const uint32_t flat[2] = { (uint32_t)(int32_t)(mid - dev), (uint32_t)(int32_t)(mid + dev) };
+    for (int k = 0; k < 2 * FLRC_AIR_BITS; k++) {                           // half bits: 400 / 13 samples
+        const int b = k >> 1, v = r[b], other = k & 1 ? b + 1 : b - 1, len = ((k + 1) * 400 + 6) / 13 - (k * 400 + 6) / 13;
+        if (other < 0 || other >= FLRC_AIR_BITS || r[other] == v) {
+            const uint32_t f = flat[v]; int n = len;
+            for (; n >= 4; n -= 4, o += 4) { o[0] = tab[ph >> 23]; ph += f; o[1] = tab[ph >> 23]; ph += f; o[2] = tab[ph >> 23]; ph += f; o[3] = tab[ph >> 23]; ph += f; }
+            while (n--) { *o++ = tab[ph >> 23]; ph += f; }
+        } else for (int s = 0, at = 0; s < STEPS; s++) {
+            const uint32_t f = inc[v][k & 1 ? STEPS - 1 - s : s]; const int e = len * (s + 1) / STEPS; for (; at < e; at++) { *o++ = tab[ph >> 23]; ph += f; }
         }
     }
-    return n;
+    return (int)(o - d);
 }
 #endif
