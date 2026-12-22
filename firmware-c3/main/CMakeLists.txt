@@ -40,7 +40,7 @@ elseif(NOT IDF_TARGET STREQUAL "esp32" AND NOT IDF_TARGET STREQUAL "esp32c2")
 endif()
 
 if(IDF_TARGET STREQUAL "esp32" OR IDF_TARGET STREQUAL "esp32c3" OR IDF_TARGET STREQUAL "esp32s3")
-    list(APPEND dependencies esp_http_server esp_netif)
+    list(APPEND dependencies esp_http_server esp_netif esp_hal_timg esp_hal_wdt)
 endif()
 if(IDF_TARGET STREQUAL "esp32s3" OR IDF_TARGET STREQUAL "esp32c3")
     list(APPEND sources "common/rx_gain_verify.c")

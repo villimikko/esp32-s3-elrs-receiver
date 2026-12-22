@@ -54,6 +54,7 @@ static void HOT lora_fft(void) {
             }
         }
 }
+static int L_q;                                                   // share of the energy in the fixed chirp's tone, 0 ... 256
 static int L_want2;                                               // also look for the second strongest bin
 // Strongest bin; *q = its share of the symbol's energy, 0 ... 256.
 static int HOT lora_peak(int32_t t, bool up, int *q) {
@@ -96,7 +97,7 @@ static inline int wrap16(int e) { const int m = 16 * L_N; e &= m - 1; return e >
 static unsigned L_repaired, L_repair_tries;
 static bool HOT lora_track(int32_t t, int c16, int expect, lora_pkt_t *o, int *err) {
     const int want = ((c16 + 1) >> 4) + 1; L_rot = ((c16 + 1) & 15) >> 1;       // the fixed chirps carry code 1
-    int q; (void)lora_peak(t, true, &q); if (q < 40) expect = -1;         // probably an empty slot: not worth repairing
+    int q; (void)lora_peak(t, true, &q); L_q = q; if (q < 40) expect = -1;         // probably an empty slot: not worth repairing
     int e = wrap16(L_pos - 16 * want); *err = e;
     if (q < 20 || e > 160 || e < -160) return false;
     if (e > 5 || e < -5) t -= e * CHIP / 16;                                    // small errors do no harm
@@ -130,6 +131,17 @@ static bool lora_sfd(int32_t *sfd, int *c16) {
     }
     if (s1 < 100) return false;
     *sfd = best; *c16 = c; return true;
+}
+// Precise frequency offset from the two whole down-chirps (first at t) and the two fixed up-chirps after them: a timing error moves them in
+// opposite directions, a frequency error in the same one. In 1/16 bin; false if the chirps are not clear.
+static bool HOT lora_offset(int32_t t, int *c16) {
+    int q, d = 0, u = 0, ref = 0; L_rot = 0;
+    for (int k = 0; k < 4; k++) {
+        (void)lora_peak(k < 2 ? t + k * SYM : t + (4 * k + 1) * SYM / 4, k >= 2, &q); if (q < 50) return false;
+        const int p = wrap16(L_pos - (k >= 2 ? 16 : 0)); if (k == 0) ref = p; else if (abs(p - ref) > 110) return false;
+        if (k < 2) d += p; else u += p;
+    }
+    const int s = d + u; *c16 = (s >= 0 ? s + 2 : s - 2) / 4; return true;
 }
 // Short recording: two neighbouring windows with the same up-chirp tone, so probably a preamble.
 static bool HOT lora_preamble(void) {
