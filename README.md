@@ -1,8 +1,18 @@
 # Bare ESP32 ExpressLRS receiver
 
 Bare ESP32-S3, classic ESP32, ESP32-C3 and even ESP8266 chips working as **ExpressLRS 2.4 GHz receivers, with no LoRa chip**. They decode stock ELRS 4.0
-control packets (250 and 500 Hz) from raw samples of the chip's own Wi-Fi radio, follow the frequency hopping, and can **send
-telemetry replies back** that a stock ELRS radio accepts.
+control packets from raw samples of the chip's own Wi-Fi radio, follow the frequency hopping, and can **send
+telemetry replies back** that a stock ELRS radio accepts. The ESP32-S3 does this in [ten 2.4 GHz modes](#all-modes-on-the-esp32-s3), from 50 Hz
+to F1000, LoRa and FLRC; the other chips at 250 Hz, some also at 500 Hz.
+
+> **Warning: an experiment that can damage your board.**
+> - It drives the radio through **undocumented registers and test functions**, outside anything the chip maker describes or supports.
+> - **The board runs hot.** The highest value seen with a heat camera was 104.9 °C on the surface of the ESP32-S3 board (camera board on, no
+>   heatsink). The sensor inside the chip settled at 92 °C like that, and at 64 °C with a small heatsink and without the camera board. **Use a
+>   heatsink and do not leave it running unattended.** `TXHEAT?` shows the chip temperature. It may damage the board.
+> - **Output power, spectrum and unwanted emissions have not been measured.** You are responsible for following your local radio rules.
+>   Transmitting is off until you send `TXON`.
+> - **Not for flying**, and not for anything else that can hurt someone or break something when the link fails.
 
 | Control packets/s from a stock RadioMaster Boxer | 250 Hz (234 sent) | 500 Hz (469 sent) | Telemetry |
 |---|---:|---:|---|
@@ -12,7 +22,7 @@ telemetry replies back** that a stock ELRS radio accepts.
 | ESP8266, same room | 234 | not supported | yes, at 250 Hz |
 
 Outdoors, ESP32-S3 with its stock antenna and the Boxer at 25 mW, 250 Hz, telemetry 1:16: **201 m, both directions, never lost** (one walk, clear view
-from a small hill, close to a best case). [Details](#outdoors)
+from a small hill, close to a best case). [Details](#outdoors). Range has been measured at 250 Hz only.
 
 Experimental bench firmware, not a flight or vehicle receiver. If you need a receiver, buy one with a Semtech chip: it is better in every way.
 Not affiliated with ExpressLRS or Semtech. LoRa is Semtech's patented technology; this is a hobby experiment, not a product. Read
@@ -39,8 +49,37 @@ With a stock **RadioMaster Boxer** (ELRS 4.x, same room, telemetry 1:16), while 
 | 250 Hz | 234 of 234 | 1129 of 1130 | 169 of 172 (72 seconds) |
 | 500 Hz | 430 of 469 (468 when only listening) | 1869 of 1873 | 156 of 158 (one minute) |
 
-It finds the rate (250 or 500 Hz) by itself, 26 s after a change in the one timed try, follows the telemetry ratio and confirms uplink
-data. With Model Match on, it reads the radio's receiver number and reports a match after `MODEL n`; how the radio shows this has not been checked.
+It finds the mode by itself, but listens 12 seconds for each of the ten (25 for the last good one), so a change can take about two minutes; `TXRATE n`
+is quicker, see below. It follows the telemetry ratio and confirms uplink data. With Model Match on, it reads the radio's receiver number and reports a match after `MODEL n`; how the radio shows this has not been checked.
+
+### All modes on the ESP32-S3
+
+Bench results from 22 December 2026: indoors, strong signal, **short runs (6 to 30 seconds)**, one S3 board. They show that a mode works, not how
+well it holds up over time or distance. The transmitter was a stock 2.4 GHz ELRS remote, for F1000 a RadioMaster Boxer, mostly one floor away. The numbers come
+from a few successive versions of the code.
+
+| Mode | Modulation | Packets/s received, of those sent (about) | Data replies confirmed by the transmitter |
+|---|---|---:|---:|
+| 50 Hz | LoRa SF8 | 43 of 50 ¹ | 24 of 25 |
+| 100 Hz Full | LoRa SF7, 13 bytes | 97 of 100 ¹ | 22 of 22 |
+| 150 Hz | LoRa SF7 | 144 of 150 ¹ | 35 of 39 |
+| 250 Hz | LoRa SF6 | 246 of 250 ¹ | 31 of 36 |
+| 333 Hz Full | LoRa SF5, 13 bytes | 322 of 330 | 19 of 21 |
+| 500 Hz | LoRa SF5 | 460 of 500 ¹ | 30 of 34 |
+| D250 | FLRC, each packet 4 times | 469 of 1000 ¹ ² | 36 of 39 |
+| D500 | FLRC, each packet twice | 959 of 992 ² | 38 of 43 |
+| F500 | FLRC | 456 of 500 ¹ | 30 of 32 |
+| F1000 | FLRC | 887–903 of 937 | 86 of 91 |
+
+¹ "Sent" is all slots per second, including the few telemetry slots in which the transmitter is silent. D250 and F500 were measured before the
+FLRC decoder became faster, and not again since.<br>
+² Copies included. How many *different* packets arrived was not counted.
+
+- The packet rates are for listening only. Except at 250 Hz, each reply costs at least the packet before it. In F1000, answering every telemetry
+  slot (1:16) left 594 packets/s.
+- Not measured in the new modes: range, weak signals over the air, long runs.
+- Full modes: channels 5–12 are not used yet.
+- The code was cleaned up after these measurements. They have not been repeated with this version.
 
 ### Outdoors
 
@@ -101,9 +140,19 @@ The lowest half second was 214 packets/s and the longest time without a confirma
    finishes, de-chirps and decodes. The filters use the S3's PIE vector instructions.
 4. **Decode.** ELRS uses Semtech's long interleaver with an (8,4) code. Every symbol becomes soft bits; if the CRC
    still fails, the least certain nibbles are retried. A result must pass the 14-bit CRC and give plausible stick values.
-5. **Reply** (after `TXON`). The packet before a reply is recorded first and decoded after it, so no uplink packet is lost. The S3 replies only if
+5. **Reply** (after `TXON`). At 250 Hz the packet before a reply is recorded first and decoded after it, so no uplink packet is lost. The S3 replies only if
    the PLL reports that it is in range. In the telemetry slot the S3 plays LoRa chirps from SRAM through the Wi-Fi transmitter's
-   DAC on the right hop channel. It sends link statistics and a fixed **test** battery value (8.4 V).
+   DAC on the right hop channel. It sends link statistics and a placeholder battery value, see the [demo note](#demo-note).
+6. **The other modes** (S3). Core 0 filters the samples while they arrive and core 1 decodes along; at the faster rates the next packet is recorded
+   while the last one is decoded. FLRC bits are read by comparing samples two bits apart, which needs no phase; undamaged packets are decoded directly,
+   damaged ones with a soft Viterbi search.
+
+### Demo note
+
+The battery value the ESP32-S3 sends (8.4 V, 77 %) is a **placeholder, not a measurement**. The text seen in the video was sent the same way, as
+a CRSF flight mode frame (type 0x21) in the data replies; that demo is not part of this firmware. To send your own values, change `data_next()` in
+[crsf_frame.h](firmware/main/targets/esp32/crsf_frame.h): it fills the next frame, of up to 60 bytes, and the rest of the code cuts it into pieces,
+sends them and waits for the transmitter's confirmations.
 
 ## Build and use
 
@@ -117,8 +166,12 @@ idf.py -C firmware -p /dev/ttyACM0 flash
 - **Bind** on the USB serial port: `BIND <your binding phrase>`, then reset the board. `BIND -` clears it. (The Wi-Fi
   setup page of ESP-SDR does not fit in RAM next to the capture buffers in this build.)
 - It starts receiving at every boot, **with transmit off**. `TXON` turns telemetry replies on until the next reset.
-- Status: `TXB?` (packets, failures), `TXACQ?` (lock), `TXN?` (replies and acknowledgements).
+- Status: `TXN?` (packets, replies and acknowledgements), `TXACQ?` (lock), `TXHEAT?` (chip temperature).
+- `TXRATE n` stays at one mode, `TXRATE 0` searches again. n is the ExpressLRS number: 21 = 50 Hz, 23 = 100 Hz Full, 24 = 150 Hz, 27 = 250 Hz,
+  28 = 333 Hz Full, 29 = 500 Hz, 30 = D250, 31 = D500, 32 = F500, 33 = F1000.
 - `python3 tools/soak.py OUT.txt MINUTES` logs a long run; `python3 tools/ctl.py "CMD"` sends commands (Linux port names).
+
+- `tests/run.sh` checks the decoders on a PC with generated signals (needs only gcc).
 
 **Classic ESP32** (original dual-core chip, 4 MB flash, USB serial at 2 Mbaud):
 
@@ -157,6 +210,7 @@ reports an error if it is off.
 - **Transmitting (`TXON`) is your responsibility.** Raw IQ playback is outside the radio's documented operating modes;
   output power, unwanted emissions and regulatory compliance were **not** measured or established. Use it only where
   that is legal for you.
+- **Heat:** use a heatsink and stay with it, see the warning at the top.
 - **Never for flight, vehicles or anything safety-critical.** No failsafe, no diversity, one bench.
 - Use only your own transmitter and binding phrase, and not at the same time as a real receiver bound to it.
 
