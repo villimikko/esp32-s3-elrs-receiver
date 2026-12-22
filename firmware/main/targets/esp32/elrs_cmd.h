@@ -1045,7 +1045,9 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                 do rp = rp == elrs_rates + sizeof elrs_rates / sizeof *elrs_rates - 1 ? elrs_rates : rp + 1; while (rate_force && rp->code != rate_force);
                 portENTER_CRITICAL(&dual.mux);
                 combo.rx = (history_t){0}; dual.phase = dual.locked = false; dual.nonce_stage = 0; dual.fail_run = 0;
+                combo.inhibited = false;        // the last SYNC of the old rate already names the new one, and blocks replies
                 portEXIT_CRITICAL(&dual.mux);
+                combo.data_wait = false; combo.data_state = 0; combo.data_cooldown = 0; combo.last_ack_time = 0; combo.started = tw0;
                 if (rp->slow) { slow_sf = 0; if (rp->slow == 2) flrc_init(dual.sync); } else prep_chirps();      // they share memory
                 for (int q = 0; q < nbuf; q++) xQueueSend(dual_free, &tk[q], 0);
                 last_slot = -1000000; clean_last_whole = 0; rate_t = tw0;
