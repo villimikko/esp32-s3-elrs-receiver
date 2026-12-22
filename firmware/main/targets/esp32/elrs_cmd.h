@@ -457,7 +457,7 @@ static bool elrs_fhss_command(const char *line) {
  * ------------------------------------------------------------------------------------------- */
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
-typedef struct { int buf; int late; int early; bool whole, slow; int wide, cand, ch; int64_t t0; int32_t n_slot; float off; unsigned ncap; bool locked; bool ring; int exp_idx;
+typedef struct { int buf; int late; int early; bool whole, slow, pipe; int wide, cand, ch; int64_t t0; int32_t n_slot; float off; unsigned ncap; bool locked; bool ring; int exp_idx;
                  bool split; int ny; int rssi, snr_q4, latency; const int8_t *raw; } elrs_job_t;
 /* split jobs: core 0 has already channelised the burst into chbuf[buf] (ny samples); core 1 only searches/demods.
    raw jobs: the worker reads the capture bank directly (core 0 waits for it). */
@@ -515,7 +515,7 @@ static void clean_send(int ok, const elrs_job_t *j, const elrs_lora_decode_t *d)
     burst_serial_send(j->whole ? (const void *)WHOLE_Q : (const void *)ELRS_Q16CH_ADDR,clean_ny*4);
     clean_dump--;
 }
-static elrs_job_t stream_job; static flrc_out_t flrc_seen;
+static flrc_out_t flrc_seen;
 int flrc_text(char *h, int n) { const flrc_out_t f = flrc_seen; return snprintf(h, n, "TXS flrc clear=%.2f cfo=%.0fkHz cost=%d filter1=%uus filter2=%uus want=%d\n", (double)f.clear, (double)(f.cfo * 1e-3f), f.cost, (unsigned)(stream_cost[0]/240), (unsigned)(stream_cost[1]/240), stream_want); }
 static int place_hits[3], place_hop[3], trial, trial_ok;        // locking on without a SYNC packet
 // How much longer the transmitter's slot is than ours (two crystals), as a fraction. Learned at any rate, needed where seconds pass between packets.
@@ -542,9 +542,9 @@ static void dual_worker(void *arg) {
         if (xQueueReceive(dual_jobs, &j, 0) != pdTRUE) continue;
         if (j.buf < 0) break;
         if (j.slow) {                   // arrives when the recording starts: filter along, then take the times and levels core 0 noted
-            const int ny = stream_filter();
-            if (!ny) { int b = 0; xQueueSend(dual_free, &b, portMAX_DELAY); b = 1; xQueueSend(dual_free, &b, portMAX_DELAY); continue; }
-            j.ny = ny; j.t0 = stream_job.t0; j.rssi = stream_job.rssi; j.snr_q4 = stream_job.snr_q4; j.latency = 0;
+            const int ny = stream_filter(&stream_c[j.buf]);
+            if (!ny) { int b = 1; if (!j.pipe) xQueueSend(dual_free, &b, portMAX_DELAY); b = j.buf; xQueueSend(dual_free, &b, portMAX_DELAY); continue; }
+            j.ny = ny; j.t0 = stream_c[j.buf].t0; j.rssi = stream_c[j.buf].rssi; j.snr_q4 = stream_c[j.buf].snr_q4; j.late = stream_c[j.buf].late; j.latency = 0;
         }
         int64_t tb = esp_timer_get_time();
         if (dual.r250) { cfg.sf = rp->sf; cfg.cr = rp->cr; }
@@ -557,7 +557,7 @@ static void dual_worker(void *arg) {
             memset(d, 0, sizeof d);
             int t_fix = rp->tfix + (int)(j.early * SPS), win = j.locked ? rp->wide : j.wide; bool look = true, fl = false; flrc_out_t f;
             if (rp->slow == 2) {
-                t_fix -= stream_job.late * 13 / 8;
+                t_fix -= j.late * 13 / 8;
                 if (j.locked || dual.phase) fl = flrc_decode(STREAM_Q, j.ny, t_fix - win, t_fix + win, &f);
                 else { clean_aq[0]++; for (int a = 0; a < j.ny - FLRC_SPAN && !fl; a += 540) fl = flrc_decode(STREAM_Q, j.ny, a, a + 545, &f) && f.clear > .7f; look = sfd_only_hit = fl; }
                 if (fl) { flrc_seen = f; d[0].t_sfd = (int)(f.t + .5f); }
@@ -838,7 +838,7 @@ static void dual_worker(void *arg) {
         if ((dual.done_jobs & 7) == 7) vTaskDelay(1);   /* let IDLE feed the task watchdog */
 #endif
         dual.done_jobs++;
-        if (j.whole || j.slow) { int b = 1; xQueueSend(dual_free, &b, portMAX_DELAY); }
+        if (j.whole || (j.slow && !j.pipe)) { int b = 1; xQueueSend(dual_free, &b, portMAX_DELAY); }
         if (j.buf >= 0) { int b = j.buf; xQueueSend(dual_free, &b, portMAX_DELAY); }
     }
     vTaskDelete(NULL);
@@ -1095,10 +1095,12 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             // decode every slot there until a SYNC packet gives the place in the hop sequence.
             int64_t now = esp_timer_get_time(), t_start = now; clean_t_plan = now; int32_t n = 0; int ch = 40;
             const int N = 2 << rp->sf; int want = rp->slow == 2 ? rp->us * 13 / 8 + 650 : rp->sf < 7 ? 5200 : rp->sf == 7 ? 9472 : 14000; j.early = 0; j.cand = -1;
-            int tk[2]; for (int q = 0; q < nbuf; q++) xQueueReceive(dual_free, &tk[q], portMAX_DELAY);      // the worker is done
+            const bool sf5 = rp->slow == 1 && rp->sf == 5;           // too fast for one after the other: record the next one while core 1 decodes
+            int tk[2], held = sf5 && locked ? 1 : nbuf; for (int q = 0; q < held; q++) xQueueReceive(dual_free, &tk[q], portMAX_DELAY);
             portENTER_CRITICAL(&dual.mux);
             phase = dual.phase; locked = dual.locked; const int stage = dual.nonce_stage; t_ref = dual.t_ref; n_ref = dual.n_ref; idx_ref = dual.idx_ref;
             portEXIT_CRITICAL(&dual.mux);
+            if (held == 1 && !locked) xQueueReceive(dual_free, &tk[held++], portMAX_DELAY);             // the lock was lost meanwhile
             now = esp_timer_get_time(); bool go = true;
             if (phase) {
                 j.early = !locked ? 60 : rp->sf == 7 ? -177 : 0;       // SF7 while locked: only the second sync chirp, or the time per packet is too short
@@ -1120,15 +1122,15 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             if (go && (tune_mhz != elrs_tuned_mhz || !rx_ready)) { s3_quick_tune(tune_mhz, 400); elrs_tuned_mhz = tune_mhz; }
             clean_t_tune = esp_timer_get_time();
             if (go && phase && clean_t_tune > t_start - (int)clean_lat + 30) { clean_skipped++; last_slot = n; go = false; }
-            if (!go) { for (int q = 0; q < nbuf; q++) xQueueSend(dual_free, &tk[q], 0); if ((k & 7) == 7) vTaskDelay(1); continue; }
-            j.slow = true; j.buf = 0; j.n_slot = n; j.locked = locked; if (phase) last_slot = n;
-            j.ch = ch; stream_start(want);
+            if (!go) { for (int q = 0; q < held; q++) xQueueSend(dual_free, &tk[q], 0); if ((k & 7) == 7) vTaskDelay(1); continue; }
+            j.slow = true; j.pipe = held == 1; j.buf = j.pipe ? tk[0] : 0; j.n_slot = n; j.locked = locked; if (phase) last_slot = n;
+            j.ch = ch; stream_start(want, j.buf, j.pipe); stream_ctx_t *const c = &stream_c[j.buf];
             xQueueSend(dual_jobs, &j, portMAX_DELAY);
             if (phase) elrs_wait_until(t_start - (int)clean_lat);
             const int64_t t0 = esp_timer_get_time(); const bool good = stream_capture();
             const int lat = (int)(combo_adc_time - t0); if (good && lat < 400) clean_lat += (lat - clean_lat) / 16;
-            stream_job.late = phase ? (int)(combo_adc_time - t_start) : 0; stream_job.t0 = combo_adc_time; stream_job.rssi = (int16_t)phy_get_rssi(); stream_job.snr_q4 = stream_job.rssi * 4 - (int16_t)phy_get_noise_floor();
-            __asm__ volatile("memw" ::: "memory"); stream_end = good ? 1 : -1;
+            c->late = phase ? (int)(combo_adc_time - t_start) : 0; c->t0 = combo_adc_time; c->rssi = (int16_t)phy_get_rssi(); c->snr_q4 = c->rssi * 4 - (int16_t)phy_get_noise_floor();
+            __asm__ volatile("memw" ::: "memory"); c->end = good ? 1 : -1;
             caps++;
             if ((k & 7) == 7) vTaskDelay(1);
             continue;
