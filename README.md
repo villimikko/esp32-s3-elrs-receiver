@@ -11,7 +11,11 @@ telemetry replies back** that a stock ELRS radio accepts.
 | ESP32-C3, one floor away | 233 | 463 (listening) | yes, at 250 Hz |
 | ESP8266, same room | 234 | not supported | yes, at 250 Hz |
 
-Experimental bench firmware, not a flight or vehicle receiver. Not affiliated with ExpressLRS. Read
+Outdoors, ESP32-S3 with its stock antenna and the Boxer at 25 mW, 250 Hz, telemetry 1:16: **201 m, both directions, never lost** (one walk, clear view
+from a small hill, close to a best case). [Details](#outdoors)
+
+Experimental bench firmware, not a flight or vehicle receiver. If you need a receiver, buy one with a Semtech chip: it is better in every way.
+Not affiliated with ExpressLRS or Semtech. LoRa is Semtech's patented technology; this is a hobby experiment, not a product. Read
 [Safety and law](#safety-and-law) first.
 
 ## Results
@@ -38,7 +42,22 @@ With a stock **RadioMaster Boxer** (ELRS 4.x, same room, telemetry 1:16), while 
 It finds the rate (250 or 500 Hz) by itself, 26 s after a change in the one timed try, follows the telemetry ratio and confirms uplink
 data. With Model Match on, it reads the radio's receiver number and reports a match after `MODEL n`; how the radio shows this has not been checked.
 
-Other chips:
+### Outdoors
+
+One walk with the ESP32-S3 (22 December 2026), logged with a phone and GPS: 201 m out and back in 6 minutes. The radio stood on a tripod on a small hill,
+with a clear view all the way; the board was carried at about chest height.
+
+| Distance | Control packets/s (234 sent), mean | Data replies confirmed by the Boxer |
+|---|---:|---:|
+| 0–100 m | 233–234 | 433 of 480 (90 %) |
+| 100–175 m | 232–234 | 266 of 366 (73 %) |
+| 175–201 m | 233 | 116 of 303 (38 %) |
+
+The lowest half second was 214 packets/s and the longest time without a confirmation 1 second. On an earlier walk on another route, with the radio
+0.5 m above the ground and its antenna facing away, only 10 % of the replies were confirmed beyond 100 m. Place the radio well.
+
+### Other chips
+
 
 - **Classic ESP32** ([firmware-classic](firmware-classic)): also a working two-way link. 238 packets/s while replying, 444 of 450 data replies acknowledged in 5
   minutes (strong signal, remote one floor up). It cannot play IQ samples as far as we found, so it makes the LoRa chirps by
@@ -158,9 +177,11 @@ reports an error if it is off.
   (LoRa from Wi-Fi cards).
 - **Receive on the ESP32-S3 was published before us:** [elrs-s3](https://github.com/jsky2530/elrs-s3) (18 December 2026) is an
   independent ExpressLRS receiver on the S3's own radio (ELRS 3.3.1, 50 Hz, PWM outputs, no telemetry yet).
+  [ChiplessLRS](https://github.com/HoarderSam/ChiplessLRS) by Hoarder Sam (22 December 2026) receives ELRS 3.x at 250 Hz on the same chip and drives
+  six servos; watch [his video](https://www.youtube.com/watch?v=8ECmnNXgV04).
   [esp32-bare-lora](https://github.com/offcats/esp32-bare-lora) sends and receives LoRa-style frames between two S3 boards.
-- What we have not found elsewhere (searched 21 December 2026): telemetry replies from a bare ESP32 that a stock ELRS
-  transmitter accepts, ELRS at 250 Hz on these chips, and a two-way ELRS link on the classic ESP32, the ESP32-C3 or the ESP8266. Corrections are welcome.
+- What we have not found elsewhere (searched 22 December 2026): telemetry replies from a bare ESP32 that a stock ELRS
+  transmitter accepts, and a two-way ELRS link on the classic ESP32, the ESP32-C3 or the ESP8266. Corrections are welcome.
   See [firmware/NOTICE](firmware/NOTICE) for details.
 
 ## How this was made
