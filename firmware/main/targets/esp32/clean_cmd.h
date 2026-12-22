@@ -17,6 +17,11 @@ static bool model_store(uint8_t m) {
     const bool ok = nvs_set_u8(h, "model", m) == ESP_OK && nvs_commit(h) == ESP_OK; nvs_close(h); elrs_model = m; return ok;
 }
 static float clock_diff;
+#include "hal/temperature_sensor_ll.h"
+static int chip_temp(void) {                 // inside the chip, in C, with the factory correction
+    extern int16_t phy_get_tsens_value(void); static int fix, known; if (!known) { fix=temperature_sensor_ll_load_calib_param(); known=1; }
+    return (int)lrintf(phy_get_tsens_value()-fix/10.f);
+}
 static int rate_force; static bool clean_quit;          // test: stay at this rate number (0 = search); leave the link for the raw commands
 static void clean_poll(void) {
     char l[128];
@@ -46,6 +51,8 @@ static void clean_poll(void) {
         ELRS_REPLY(ok ? "TXOK rate\n" : "TXERR rate\n"); return;
     }
     if (!strcmp(l,"TXQUIT")) { clean_quit=true; ELRS_REPLY("TXOK quit\n"); return; }
+    if (!strcmp(l,"TXHEAT?")) { ELRS_REPLY("TXS heat temp=%d on=%d amp=%d\n",chip_temp(),(int)tune.on,(int)tune.amp); return; }     // temperature inside the chip, C
+    if (!strcmp(l,"TXSR?")) { extern int slow_text(char *,int); char h[200]; burst_serial_send(h,slow_text(h,sizeof h)); return; }     // replies at the slow rates
     if (!strcmp(l,"TXFL?")) { extern int flrc_text(char *,int); char h[160]; burst_serial_send(h,flrc_text(h,sizeof h)); return; }     // last FLRC packet: clearness, offset, repaired errors
     if (!strcmp(l,"TXST?")) {
         ELRS_REPLY("TXS stream ok=%u fails=%u,%u,%u,%u,%u us=%d margin=%d turns=%d score=%.1f phase=%d locked=%d sfd=%u looks=%u tries=%u good=%u valid=%u misses=%u rate=%d dec=%u/%d heap=%u skipped=%u simd=%d ny=%d clock=%.1fppm locks=%u\n",stream_st.ok,stream_st.fail[0],stream_st.fail[1],

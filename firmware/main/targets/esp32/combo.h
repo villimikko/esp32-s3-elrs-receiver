@@ -8,6 +8,7 @@
 #define COMBO_LOG(...) ELRS_REPLY(__VA_ARGS__)
 #endif
 #include "turnaround.h"
+static int slow_lead(void); static bool slow_prepare(const uint8_t pkt[8]);        // slow_reply.h
 static struct {
     bool active, rf, inhibited;
     unsigned attempts;
@@ -54,7 +55,7 @@ static int combo_channel(int32_t slot, int32_t nref, int index) {
 // The previous 3328 us frame ends 672 us before the next edge.
 static bool combo_slot(int64_t ref, int32_t nref, int index) {
     int64_t now=esp_timer_get_time();
-    if (!tune.on || rp->slow) return false;
+    if (!tune.on || (rp->slow && !rp->launch)) return false;
 #ifdef COMBO_RF_LINK
     if (!combo.started) combo.started=now;
     if ((combo.last_ack_time && now-combo.last_ack_time>15000000LL) ||
@@ -101,7 +102,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     int64_t sfd=ref+(int64_t)(slot-nref)*rp->us;
     const bool late=reply_late && tx_quick && rp->hz==250 && !tune.dual;
     if (late!=reply_now) return false;
-    const int lead=reply_now ? LATE_SETUP : tx_quick && rp->hz==500 ? 700 : clean_lead;
+    const int lead=rp->slow ? slow_lead() : reply_now ? LATE_SETUP : tx_quick && rp->hz==500 ? 700 : clean_lead;
     if (sfd-now>(reply_now ? 4000 : rp->hz!=250 ? rp->launch+lead+500+rp->us : tune.dual ? clean_plan_dual : clean_plan) || sfd-now<rp->launch+lead+(reply_now ? 0 : 100)) return false;   // must leave time for the radio setup
     history_t snap;
     bool blocked;
@@ -196,7 +197,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
         clean_data_ch=ch;
     }
 #endif
-    plan_packet(pkt);
+    if (rp->slow) { if (!slow_prepare(pkt)) return false; } else plan_packet(pkt);
     combo.planned++;
     combo.attempts++;
     int elapsed=0;

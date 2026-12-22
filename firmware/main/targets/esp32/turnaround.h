@@ -63,6 +63,9 @@ __attribute__((unused)) static int IRAM_ATTR combo_play_gated(uint32_t first, bo
 }
 
 #include "clean.h"
+#if defined(COMBO_RF_ONCE)
+static int slow_play(uint32_t first);
+#endif
 static bool reply_late=true, reply_now;       // reply between recording and filtering the packet before it (250 Hz); in that call now
 enum { LATE_SETUP=560, LATE_KEEP=1728 };       // us kept for the setup in that case; words of the recording that playback overwrites
 static int tx_setup, tx_setup_max, tx_back, tx_back_max;
@@ -116,7 +119,11 @@ static int combo_turnaround(int64_t launch, bool rf, int channel, int *elapsed) 
     uint32_t first=esp_cpu_get_cycle_count()+(uint32_t)remaining*240;
     int result=-6;
     if ((int32_t)(first-esp_cpu_get_cycle_count())>12000)
+#ifdef COMBO_RF_ONCE
+        result=rp->slow ? slow_play(first) : combo_play(first,rf);
+#else
         result=combo_play(first,rf);
+#endif
 #ifdef COMBO_RF_ONCE
     const uint32_t played=esp_cpu_get_cycle_count();
     if (rf) combo_radio_stop(&saved);

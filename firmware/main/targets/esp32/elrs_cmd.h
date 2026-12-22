@@ -503,6 +503,7 @@ static float dual_offs[16]; static int dual_nch;
 #include "combo.h"
 #include "clean_whole.h"
 #include "clean_stream.h"
+#include "slow_reply.h"
 #include "clean_cmd.h"
 static int clean_ny;
 // Recorded channel signal (int16 I/Q, 1.625 MS/s) with what the decoder made of it. For local analysis only.
@@ -605,6 +606,7 @@ static void dual_worker(void *arg) {
                         } else { place_tries = 0; memset(place_hits, 0, sizeof place_hits); place_hop[0] = place_hop[1] = place_hop[2] = -1; dual.t_ref = j.t0 + (int64_t)(d[0].t_sfd / SPS); dual.n_ref = nonce; dual.nonce_stage = 1; got = false; }
                         portEXIT_CRITICAL(&dual.mux); sfd_only_hit = false;
                     } else if (got) sfd_only_hit = false;
+                    if (rp->slow == 2 && got && j.locked) slow_learn(&f);
                     d[0].have_payload = got;
                 }
             }

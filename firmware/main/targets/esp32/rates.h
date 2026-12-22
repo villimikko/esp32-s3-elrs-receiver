@@ -16,13 +16,13 @@ static DRAM_ATTR const elrs_rate_t elrs_rates[] = {          // in RAM: used bet
     {4000, 250, 27, 6, 8, 14, 216.6f, -64, 72, 16380, 8, 2, 0, 1732, 0, false},
     {2000, 500, 29, 5, 6, 12, 108.3f, -32, 36, 14400, 8, 2, 0,  844, 0, false},      // all 20 payload symbols
     { 3003, 333, 28, 5, 8, 12,  26.3f,  101, 104, 0, 13, 2, 1, 0, 0, true},
-    { 6666, 150, 24, 7, 8, 12, -365.1f, 1169, 16, 0,  8, 2, 1, 0, 0, true},
+    { 6666, 150, 24, 7, 8, 12, -365.1f, 1169, 16, 0,  8, 2, 1, 2801, 0, true},
     {10000, 100, 23, 7, 8, 12, -365.1f, 1169, 16, 0, 13, 2, 1, 0, 0, false},
-    {20000,  50, 21, 8, 8, 12, -680.2f, 2257, 32, 0,  8, 1, 1, 0, 0, false},      // SF7, SF8: recorded from the sync chirps on
+    {20000,  50, 21, 8, 8, 12, -680.2f, 2257, 32, 0,  8, 1, 1, 13413, 0, false},      // SF7, SF8: recorded from the sync chirps on
     // FLRC. The time of a packet is its first known preamble bit. D: every packet is sent 2 or 4 times, in slots of 1 ms;
     // the transmitter sends the copies up to 40 us apart from an even grid, so the window is wide
-    { 2000, 500, 32, 0, 0, 0,  -55.f, 90, 70, 0, 8, 1, 2, 0, 0, false},      // F500
-    { 1000, 500, 31, 0, 0, 0,  -55.f, 90, 70, 0, 8, 1, 2, 0, 0, false},      // D500
+    { 2000, 500, 32, 0, 0, 0,  -55.f, 90, 70, 0, 8, 1, 2, 1429, 0, false},      // F500
+    { 1000, 500, 31, 0, 0, 0,  -55.f, 90, 70, 0, 8, 1, 2, 429, 0, false},      // D500
     { 1000, 250, 30, 0, 0, 0,  -55.f, 90, 70, 0, 8, 1, 2, 0, 0, false},      // D250
     { 1000,1000, 33, 0, 0, 0,  -40.f, 65, 45, 0, 8, 1, 2, 0, 0, true},       // F1000
 };

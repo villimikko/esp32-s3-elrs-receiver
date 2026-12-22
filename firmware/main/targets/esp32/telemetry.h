@@ -105,7 +105,7 @@ static bool prepare_stats(const history_t *h, int32_t slot, int64_t launch,
 #endif
         slot <= h->last_slot || h->last_slot < h->rc_slot ||
         h->sync_slot > h->last_slot || h->rc_slot < 0 ||
-        !h->denom || (slot & (h->denom - 1)) || launch <= h->rc_time || launch - h->rc_time > 32000 ||
+        !h->denom || (slot & (h->denom - 1)) || launch <= h->rc_time || launch - h->rc_time > (h->denom ? 32000 : 0) + (rp->slow ? 8*rp->us : 0) ||
         launch < h->sync_time || launch - h->sync_time > 60000000 ||
         slot - h->rc_slot > 8 || h->rssi < -127 || h->rssi > -25 ||
         h->snr_q4 < -127 || h->snr_q4 > 127) return false;

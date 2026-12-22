@@ -43,7 +43,7 @@ static void clean_power(bool acked) {
 }
 // Rebuilding the table takes milliseconds, so it runs right after a reply, never before one.
 static void clean_power_apply(void) {
-    if (!clean_dyn || clean_want==clean_step) return;
+    if (rp->slow || !clean_dyn || clean_want==clean_step) return;
     clean_step=clean_want; clean_changes++;
     prep_chirps();
 }
