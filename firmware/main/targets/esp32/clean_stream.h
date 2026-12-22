@@ -16,7 +16,7 @@ static float stream_score; static int stream_dbg[6];
 // The ring's first KEEP pairs are repeated behind its end, so the second filter always reads one piece.
 static int16_t stream_ring[2*(STREAM_RING+STREAM_KEEP)] __attribute__((aligned(16)));
 static volatile int stream_in, stream_out; static volatile int stream_end;        // pairs written, oldest still needed; end: 0 running, 1 complete, -1 failed
-static int16_t stream_state[8] __attribute__((aligned(16))); static bool stream_begun; static int stream_want;
+static int16_t stream_state[8] __attribute__((aligned(16))); static bool stream_begun; static int stream_want; static uint32_t stream_cyc[2], stream_cost[2];
 static void IRAM_ATTR stream_feed(const uint32_t *w, int blocks) {       // core 0; blocks of 4 samples, 16-byte aligned
     if (!stream_begun && blocks>0) { int16_t skip[2]; elrs_vec_stage1_part(w,skip,1,stream_state); w+=4; blocks--; stream_begun=true; }      // no history yet
     while (blocks>0) {
@@ -25,7 +25,7 @@ static void IRAM_ATTR stream_feed(const uint32_t *w, int blocks) {       // core
         if (n>blocks) n=blocks;
         if (n>room) n=room;
         if (n>128) n=128;
-        elrs_vec_stage1_part(w,stream_ring+2*at,n,stream_state);
+        const uint32_t c0=esp_cpu_get_cycle_count(); elrs_vec_stage1_part(w,stream_ring+2*at,n,stream_state); stream_cyc[0]+=esp_cpu_get_cycle_count()-c0;
         if (at<STREAM_KEEP) memcpy(stream_ring+2*(STREAM_RING+at),stream_ring+2*at,(size_t)(at+n>STREAM_KEEP ? STREAM_KEEP-at : n)*4);
         __asm__ volatile("memw" ::: "memory");
         stream_in=in+n; w+=4*n; blocks-=n;
@@ -38,7 +38,7 @@ static int IRAM_ATTR stream_filter(void) {                               // core
         stream_out=need;
         if (in-need<44) { if (stream_end<0) return 0; if (stream_end>0 && stream_in==in) break; continue; }
         const int base=need&~(STREAM_RING-1), top=base+STREAM_RING+STREAM_KEEP;       // sample number of the ring's first pair, end of the repeat
-        elrs_vec_stage23_part(&f,stream_ring,base,in<top ? in : top,STREAM_Q,8);
+        const uint32_t c0=esp_cpu_get_cycle_count(); elrs_vec_stage23_part(&f,stream_ring,base,in<top ? in : top,STREAM_Q,8); stream_cyc[1]+=esp_cpu_get_cycle_count()-c0;
     }
     while (!stream_end) {}                                               // time and level are written by then
     return stream_end>0 ? f.out : 0;
@@ -52,7 +52,7 @@ static int IRAM_ATTR stream_edge(const uint32_t *p, int at) {            // samp
 }
 static void stream_mark(uint32_t *p, int at) { for (int k=0; k<WHOLE_GUARD; k++) p[at+k]=WHOLE_MARK; }
 // Records for `want` samples of STREAM_Q; core 1 must be in stream_filter(). Returns false on failure.
-static void stream_start(int want) { stream_want=want>STREAM_MAXQ ? STREAM_MAXQ : want; stream_in=stream_out=0; stream_end=0; stream_begun=false; memset(stream_state,0,16); }
+static void stream_start(int want) { stream_want=want>STREAM_MAXQ ? STREAM_MAXQ : want; stream_in=stream_out=0; stream_end=0; stream_begun=false; stream_cost[0]=stream_cyc[0]; stream_cost[1]=stream_cyc[1]; stream_cyc[0]=stream_cyc[1]=0; memset(stream_state,0,16); }
 static bool IRAM_ATTR stream_capture(void) {
     prepare_rx();
     if (!gain_applied) { stream_st.fail[0]++; return false; }

@@ -516,7 +516,7 @@ static void clean_send(int ok, const elrs_job_t *j, const elrs_lora_decode_t *d)
     clean_dump--;
 }
 static elrs_job_t stream_job; static flrc_out_t flrc_seen;
-int flrc_text(char *h, int n) { const flrc_out_t f = flrc_seen; return snprintf(h, n, "TXS flrc clear=%.2f cfo=%.0fkHz cost=%d\n", (double)f.clear, (double)(f.cfo * 1e-3f), f.cost); }
+int flrc_text(char *h, int n) { const flrc_out_t f = flrc_seen; return snprintf(h, n, "TXS flrc clear=%.2f cfo=%.0fkHz cost=%d filter1=%uus filter2=%uus want=%d\n", (double)f.clear, (double)(f.cfo * 1e-3f), f.cost, (unsigned)(stream_cost[0]/240), (unsigned)(stream_cost[1]/240), stream_want); }
 static int place_hits[3], place_hop[3], trial, trial_ok;        // locking on without a SYNC packet
 // How much longer the transmitter's slot is than ours (two crystals), as a fraction. Learned at any rate, needed where seconds pass between packets.
 static int64_t clock_at; static int32_t clock_n;
