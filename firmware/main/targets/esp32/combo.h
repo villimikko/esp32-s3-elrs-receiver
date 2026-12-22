@@ -17,7 +17,7 @@ static struct {
     int64_t deadline, last_plan;
     history_t rx;
 #ifdef COMBO_RF_LINK
-    unsigned data_state;      // 0: package 1, 1: package 2, 2: final package 0
+    unsigned data_state;      // pieces of the demo telemetry frame confirmed so far
     bool data_wait;
     uint8_t data_ack_prev;
     int64_t data_cooldown;
@@ -49,6 +49,16 @@ static int combo_channel(int32_t slot, int32_t nref, int index) {
     int idx=(index+(slot>>rp->hop)-(nref>>rp->hop))%240;
     if (idx<0) idx+=240;
     return fhss_seq[idx];
+}
+
+// Packets received per second since the last call, for the demo texts; measured over 0.9 s or more.
+static int link_rate(int64_t now) {
+    static int64_t since; static unsigned valid; static int rate;
+    if (now-since>900000) {
+        if (since) rate=(int)((dual.valid-valid)*1000000LL/(now-since));
+        since=now; valid=dual.valid;
+    }
+    return rate;
 }
 
 // For the 250 Hz profile the SFD is 1260 us after the slot edge.
@@ -113,20 +123,22 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     combo.last_plan=now;
     combo.candidates++;
 #ifdef COMBO_RF_LINK
+    if (!msg_len) msg_next(0);
+    const int parts=msg_parts(rp->nb==13 ? 10 : 5);
     if (combo.data_wait && snap.dl_ack_valid && snap.dl_ack != combo.data_ack_prev) {
         combo.data_wait=false;
         if (clean_data_ch>=0) { clean_power(true); clean_learn(true); } clean_prev=1; clean_misses=0;
         combo.data_acks++;
         combo.last_ack_time=now;
-        if (combo.data_state < (rp->nb==13 ? 1u : 2u)) combo.data_state++;       // long packets: the message fits in two
-        else { combo.data_state=0; combo.data_cooldown=now+1000000; }
+        if ((int)combo.data_state < parts - 1) combo.data_state++;
+        else { combo.data_state=0; combo.data_cooldown=now+200000; msg_next(link_rate(now)); }
     }
     if (combo.data_wait && clean_data_ch>=0) { clean_power(false); clean_learn(false); clean_prev=0;
         if (++clean_misses>=8) { combo.data_wait=false; combo.data_state=0; clean_misses=0; clean_restarts++; } }
     bool stats_now = combo.data_state == 0 && !combo.data_wait &&
                      (now < combo.data_cooldown || (combo.attempts % 4) == 0);
     bool use_data = !stats_now && (combo.data_state!=0 || combo.data_wait || !clean_crowded(ch));
-    unsigned pkg = combo.data_state == 0 ? 1 : combo.data_state == 1 && rp->nb != 13 ? 2 : 0;
+    const unsigned pkg = (int)combo.data_state < parts - 1 ? combo.data_state + 1 : 0;
 #else
     const bool use_data=false;
     const unsigned pkg=0;
@@ -136,7 +148,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     const unsigned seed=combo.rf ? dual.base : 0x1234;
     bool ok=(!combo.rf || !blocked) && prepare_stats(&snap,slot,launch,seed,pkt);
 #ifdef COMBO_RF_LINK
-    if (ok && use_data) prepare_battery_payload(pkt,pkg,slot,seed);
+    if (ok && use_data) prepare_data(pkt,pkg,slot,seed);
 #endif
     if (!ok || launch>=combo.deadline-40000 || ELRS_SERIAL_PENDING()) {
         COMBO_LOG("SLOT sync=%u reject=%u rc=%u armed=%d arm_count=%u ok=%d\n",
@@ -191,7 +203,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     if (!prepare_stats(&snap,slot,updated,seed,pkt)) return false;
 #ifdef COMBO_RF_LINK
     if (use_data) {
-        prepare_battery_payload(pkt,pkg,slot,seed);
+        prepare_data(pkt,pkg,slot,seed);
         combo.data_ack_prev=snap.dl_ack;
         combo.data_wait=true;
         clean_data_ch=ch;

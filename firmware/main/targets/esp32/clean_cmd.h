@@ -95,6 +95,7 @@ static void clean_poll(void) {
     if (sscanf(l,"TXLATE %d",&part)==1) { reply_late=part!=0; ELRS_REPLY("TXOK late\n"); return; }
     if (sscanf(l,"TXBQ %d",&part)==1) { back_quick=part!=0; ELRS_REPLY("TXOK quick return\n"); return; }
     if (sscanf(l,"TXQT %d",&part)==1) { tx_quick=part!=0; ELRS_REPLY("TXOK quick transmit tuning\n"); return; }
+    if (!strncmp(l,"TXSAY ",6)) { snprintf(msg_list,sizeof msg_list,"%s",l+6); msg_turn=0; ELRS_REPLY("TXOK say %s\n",msg_list); return; }      // texts for the transmitter's screen, separated by |
     if (sscanf(l,"TXQUICK %d",&part)==1) { s3_quick=part!=0; ELRS_REPLY("TXOK quick\n"); return; }
     if (!strcmp(l,"TXQ?")) {     // receive retunes: with the stored code, stored code refused, full; steps 0 and 1 in us
         ELRS_REPLY("TXS tune quick=%u refused=%u full=%u avg=%u max=%d skipped=%u unlocked=%u setup=%d/%d back=%d/%d\n",s3_quick_ok,s3_quick_bad,s3_full,

@@ -6,6 +6,7 @@
 #include <string.h>
 #include "elrs_lora.h"
 #include "rates.h"
+#include "demo_text.h"
 
 // Encode an eight-byte SF6 long-interleaved packet. Parallel bit planes and
 // the four trailing padding bits follow ext/LoRa-Long-Interleaver/src/lora_li.
@@ -125,40 +126,13 @@ static bool prepare_stats(const history_t *h, int32_t slot, int64_t launch,
     return true;
 }
 
-// Fake CRSF battery sensor telemetry sent as ELRS DATA downlink packets.
-// The test handset reads voltage bytes 3..4 as big-endian 100 mV units (84 = 8.4 V).
-static uint8_t combo_crsf_crc8(const uint8_t *data, unsigned len) {
-    uint8_t crc = 0;
-    for (unsigned i = 0; i < len; i++) {
-        crc ^= data[i];
-        for (unsigned b = 0; b < 8; b++)
-            crc = (crc & 0x80) ? (uint8_t)((crc << 1) ^ 0xd5) : (uint8_t)(crc << 1);
-    }
-    return crc;
-}
-
-static void battery_frame(uint8_t frame[12]) {
-    frame[0] = 0xC8;              // CRSF sync
-    frame[1] = 10;                // type(1) + payload(8) + crc(1)
-    frame[2] = 0x08;              // CRSF_FRAMETYPE_BATTERY_SENSOR
-    uint16_t volts = 84;          // 8.4 V
-    frame[3] = (uint8_t)(volts >> 8);
-    frame[4] = (uint8_t)volts;
-    frame[5] = 0; frame[6] = 0;   // current (ignored by the test handset)
-    frame[7] = 0; frame[8] = 0; frame[9] = 0;  // capacity
-    frame[10] = 77;               // remaining %
-    frame[11] = combo_crsf_crc8(&frame[2], 9);
-}
-static void prepare_battery_payload(uint8_t pkt[8], unsigned package, int32_t slot, unsigned base) {
-    uint8_t frame[12]; battery_frame(frame);
-
-    unsigned off = package == 1 ? 0 : package == 2 ? 5 : 10;
-    unsigned len = package == 0 ? 2 : 5;
-    const uint8_t confirm = pkt[1] & 128;       // from prepare_stats, which always runs first
+// Turns the statistics packet from prepare_stats() into a data packet with one piece of the demo telemetry.
+static void prepare_data(uint8_t pkt[8], unsigned package, int32_t slot, unsigned base) {
+    const uint8_t confirm = pkt[1] & 128;
     memset(pkt, 0, 8);
     pkt[0] = 1;                   // PACKET_TYPE_DATA
     pkt[1] = (uint8_t)(package & 0x7f) | confirm;
-    for (unsigned i = 0; i < len; i++) pkt[2 + i] = frame[off + i];
+    msg_part(package, 5, pkt + 2);
     uint16_t crc = elrs_crc14(pkt, 7, base ^ (slot & 255));
     pkt[0] = (uint8_t)(1u | ((crc >> 8) << 2));
     pkt[7] = (uint8_t)crc;
