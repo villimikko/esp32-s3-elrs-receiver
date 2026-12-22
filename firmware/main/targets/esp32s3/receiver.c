@@ -113,6 +113,7 @@ static void reply(const char *s) {
 #include "burst_limits.h"
 
 static int clean_settle = 300;
+static bool s3_skip_tune;
 static void prepare_rx(void) {
     if (rx_ready && !rx_recalibration_stale()) {
         if (gain_mode == GAIN_MANUAL) gain_applied = rx_gain_verified_check(gain_code);
@@ -129,7 +130,8 @@ static void prepare_rx(void) {
         rx_ready = true;
         return;
     }
-    s3_tune(frequency_mhz);
+    if (s3_skip_tune && !rx_recalibration_stale()) rx_lo_select(false);     // back from a reply: the next hop sets the PLL
+    else s3_tune(frequency_mhz);
     phy_stop_tx_tone(1);
     phy_pbus_workmode();
     phy_pbus_xpd_tx_off();
@@ -256,23 +258,26 @@ static inline bool elrs_s3_setup_pending(void) { uint8_t b; return usb_serial_jt
 #define ELRS_SAMPLES IQ_BUFFER
 /* Receive retune with a remembered capacitor code. set_rf_freq_offset() recalibrates every time: 0.7 ms, and 3 ms when the
  * calibration-done flag does not come. After one full tune per frequency, load the divider and the stored code and check that
- * the PLL reports the code in range (the test rfpll_cap_init_cal uses). Otherwise, and every 256th time, tune fully. Receive only. */
+ * the PLL reports the code in range (the test rfpll_cap_init_cal uses). Otherwise, and every 256th time, tune fully. Returns whether the PLL is in range; the transmitter stays silent if not. */
 extern void rfpll_set_freq(unsigned mhz, unsigned xtal, int khz, uint8_t code[4]), write_rfpll_sdm(const uint8_t code[4]);
 extern unsigned read_pll_cap(void);
 extern uint32_t (**g_phyFuns)(unsigned, unsigned, unsigned);
 static uint16_t s3_cap[100]; static uint8_t s3_cap_uses[100]; static int s3_quick = 1; static unsigned s3_quick_ok, s3_quick_bad, s3_full;
-static void s3_rx_tune(unsigned mhz, int khz) {
+static bool s3_pll_ok(void) { return !((g_phyFuns[0x188/4](98, 1, 12) >> 2) & 3); }
+static bool s3_quick_tune(unsigned mhz, int khz) {
     const unsigned k = mhz - 2390;
     if (s3_quick && k < 100 && s3_cap[k] && ++s3_cap_uses[k]) {
         uint8_t code[4] = {0};
         rfpll_set_freq(mhz, 0, khz, code); write_rfpll_sdm(code);
         g_phyFuns[0x20c/4](s3_cap[k], 0, 0);
         esp_rom_delay_us(30);
-        if (!((g_phyFuns[0x188/4](98, 1, 12) >> 2) & 3)) { s3_quick_ok++; return; }
+        if (s3_pll_ok()) { s3_quick_ok++; return true; }
         s3_quick_bad++;
     }
     set_rf_freq_offset(0, mhz, khz); s3_full++;
-    if (k < 100) { s3_cap[k] = read_pll_cap(); s3_cap_uses[k] = 0; }
+    const bool ok = s3_pll_ok();
+    if (k < 100) { s3_cap[k] = ok ? read_pll_cap() : 0; s3_cap_uses[k] = 0; }
+    return ok;
 }
 /* fast retune for hop mode: PLL offset only (no recalibration, no 3 ms settle); tuning is already off-grid */
 #define ELRS_TUNE_FAST(mhz) set_rf_freq_offset(0, (mhz), s3_fofs)

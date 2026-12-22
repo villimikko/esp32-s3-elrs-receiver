@@ -70,7 +70,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
         portENTER_CRITICAL(&dual.mux);
         int64_t rc=combo.rx.rc_time;
         portEXIT_CRITICAL(&dual.mux);
-        if (rc>combo.after) {
+        if (rc>combo.after-(reply_now ? 4*rp->us : 0)) {     // decoding runs behind in that case
             combo.resumed++;
             COMBO_LOG("RESUMED delay=%lld\n",(long long)(rc-combo.after));
             combo.after=0;
@@ -99,7 +99,10 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     ch=40;
 #endif
     int64_t sfd=ref+(int64_t)(slot-nref)*rp->us;
-    if (sfd-now>(rp->hz!=250 ? rp->launch+clean_lead+500+rp->us : tune.dual ? clean_plan_dual : clean_plan) || sfd-now<rp->launch+clean_lead+100) return false;   // must leave time for the radio setup
+    const bool late=reply_late && tx_quick && rp->hz==250 && !tune.dual;
+    if (late!=reply_now) return false;
+    const int lead=reply_now ? LATE_SETUP : clean_lead;
+    if (sfd-now>(reply_now ? 4000 : rp->hz!=250 ? rp->launch+clean_lead+500+rp->us : tune.dual ? clean_plan_dual : clean_plan) || sfd-now<rp->launch+lead+(reply_now ? 0 : 100)) return false;   // must leave time for the radio setup
     history_t snap;
     bool blocked;
     portENTER_CRITICAL(&dual.mux);
@@ -151,10 +154,10 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
             if (xQueueReceive(dual_jobs, &q, 0) == pdTRUE && q.buf >= 0) { int b=q.buf; xQueueSend(dual_free, &b, 0); if (q.whole) { b=1; xQueueSend(dual_free, &b, 0); } }   /* a whole job holds both tokens */
             while ((clean_worker_busy || uxQueueMessagesWaiting(dual_jobs)) && esp_timer_get_time()<launch-1500) esp_rom_delay_us(5);
         }
-        else if (esp_timer_get_time() < launch-clean_lead) elrs_wait_until(launch-clean_lead);
+        else if (!reply_now && esp_timer_get_time() < launch-lead) elrs_wait_until(launch-lead);
         clean_dual_ok=tune.dual && !clean_worker_busy && !uxQueueMessagesWaiting(dual_jobs);
         if (tune.dual && !clean_dual_ok) clean_fallback++;
-        if (esp_timer_get_time() < launch-clean_lead) elrs_wait_until(launch-clean_lead);
+        if (!reply_now && esp_timer_get_time() < launch-lead) elrs_wait_until(launch-lead);      // reply_now: start at once
 #else
         elrs_wait_until(launch-2500);
         // Wait for the decoder to commit the current slot, then start RF setup

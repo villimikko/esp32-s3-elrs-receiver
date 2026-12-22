@@ -21,11 +21,10 @@ One indoor bench; signal levels are the S3's uncalibrated RSSI.
 
 After a reset it locked in 5–26 s (15 of 15 tries, Boxer in the same room); after a drop it locks again in about 0.6 s.
 
-With a stock **RadioMaster Boxer** (ELRS 4.x, same room, 250 Hz, telemetry 1:16) the S3 received 218 of the 234 control packets/s
-sent while replying; none of 1645 replies failed to start and 243 of 249 data replies were acknowledged (about 1.7 minutes). It follows the
-telemetry ratio and confirms uplink data. With Model Match on, it reads the radio's receiver number and reports a match after
-`MODEL n`; how the radio shows this has not been checked. Listening only, it received 234 of 234. The S3 also has code for 500 Hz
-(receive, reply, automatic rate search), **not yet tested at 500 Hz**.
+With a stock **RadioMaster Boxer** (ELRS 4.x, same room, 250 Hz, telemetry 1:16) the S3 received 234 of the 234 control packets/s
+sent while replying; 1129 of 1130 replies were sent and 169 of 172 data replies acknowledged (72 seconds). It follows the telemetry ratio
+and confirms uplink data. With Model Match on, it reads the radio's receiver number and reports a match after `MODEL n`; how the
+radio shows this has not been checked. It also has code for 500 Hz (receive, reply, automatic rate search), **not yet tested at 500 Hz**.
 
 Other chips:
 
@@ -43,7 +42,7 @@ Other chips:
   It finds the rate (250 or 500 Hz) by itself, follows the telemetry ratio and confirms uplink data, so the radio's ELRS Lua
   script works normally. Model Match (`MODEL n`) is written but not tested on the classic.
   The classic sends demo telemetry: a moving battery voltage and a flight mode text.
-- **ESP32-C3:** receives about 40 packets/s (one core, no floating point). It sent complete ELRS-format test packets that
+- **ESP32-C3:** received about 40 packets/s with our early, general decoder. That is not the chip's limit: it was not optimised further. It sent complete ELRS-format test packets that
   decoded correctly from raw S3 recordings, but it has not answered a real transmitter.
 
 ## How it works
@@ -58,7 +57,8 @@ Other chips:
    finishes, de-chirps and decodes. The filters use the S3's PIE vector instructions.
 4. **Decode.** ELRS uses Semtech's long interleaver with an (8,4) code. Every symbol becomes soft bits; if the CRC
    still fails, the least certain nibbles are retried. A result must pass the 14-bit CRC and give plausible stick values.
-5. **Reply** (after `TXON`). In the telemetry slot the S3 plays LoRa chirps from SRAM through the Wi-Fi transmitter's
+5. **Reply** (after `TXON`). The packet before a reply is recorded first and decoded after it, so no uplink packet is lost. The S3 replies only if
+   the PLL reports that it is in range. In the telemetry slot the S3 plays LoRa chirps from SRAM through the Wi-Fi transmitter's
    DAC on the right hop channel. It sends link statistics and a fixed **test** battery value (8.4 V).
 
 ## Build and use

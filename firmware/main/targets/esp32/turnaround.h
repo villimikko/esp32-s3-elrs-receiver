@@ -63,6 +63,10 @@ __attribute__((unused)) static int IRAM_ATTR combo_play_gated(uint32_t first, bo
 }
 
 #include "clean.h"
+static bool reply_late=true, reply_now;       // reply between recording and filtering the packet before it (250 Hz); in that call now
+enum { LATE_SETUP=560, LATE_KEEP=1728 };       // us kept for the setup in that case; words of the recording that playback overwrites
+static int tx_setup, tx_setup_max, tx_back, tx_back_max;
+#define late_keep CLEAN_BANK1                  // the second half of a whole packet; not in use during a half recording and the reply
 static int combo_turnaround(int64_t launch, bool rf, int channel, int *elapsed) {
     int64_t now=esp_timer_get_time();
     if (ELRS_SERIAL_PENDING()) {
@@ -78,7 +82,8 @@ static int combo_turnaround(int64_t launch, bool rf, int channel, int *elapsed) 
     combo_radio_state_t saved = {0};
     if (rf) {
         if (!combo_radio_idle(&saved)) return -8;
-        combo_radio_start(&saved,channel);
+        if (!combo_radio_start(&saved,channel)) { combo_radio_stop(&saved); rx_ready=false; prepare_rx(); return -12; }     // wrong frequency: send nothing
+        tx_setup=(esp_cpu_get_cycle_count()-started)/240; if (tx_setup>tx_setup_max) tx_setup_max=tx_setup;
     }
 #else
     if (rf) return -8;
@@ -113,6 +118,7 @@ static int combo_turnaround(int64_t launch, bool rf, int channel, int *elapsed) 
     if ((int32_t)(first-esp_cpu_get_cycle_count())>12000)
         result=combo_play(first,rf);
 #ifdef COMBO_RF_ONCE
+    const uint32_t played=esp_cpu_get_cycle_count();
     if (rf) combo_radio_stop(&saved);
 #endif
     portENABLE_INTERRUPTS();
@@ -128,7 +134,8 @@ static int combo_turnaround(int64_t launch, bool rf, int channel, int *elapsed) 
         }
 #endif
         rx_ready=false;
-        prepare_rx();
+        s3_skip_tune=tx_quick && back_quick; prepare_rx(); s3_skip_tune=false;
+        tx_back=(esp_cpu_get_cycle_count()-played)/240; if (tx_back>tx_back_max) tx_back_max=tx_back;
         if (!gain_applied && !result) result=-9;
     }
 #endif

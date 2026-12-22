@@ -457,7 +457,7 @@ static bool elrs_fhss_command(const char *line) {
  * ------------------------------------------------------------------------------------------- */
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
-typedef struct { int buf; int late; bool whole; int64_t t0; int32_t n_slot; float off; unsigned ncap; bool locked; bool ring; int exp_idx;
+typedef struct { int buf; int late; int early; bool whole; int64_t t0; int32_t n_slot; float off; unsigned ncap; bool locked; bool ring; int exp_idx;
                  bool split; int ny; int rssi, snr_q4, latency; const int8_t *raw; } elrs_job_t;
 /* split jobs: core 0 has already channelised the burst into chbuf[buf] (ny samples); core 1 only searches/demods.
    raw jobs: the worker reads the capture bank directly (core 0 waits for it). */
@@ -493,7 +493,7 @@ static float dual_offs[16]; static int dual_nch;
 #include "rates.h"
 #define P ((float)rp->us)
 #define R250_AIM_US (rp->aim)   /* capture start after SFD start: 2.25 SFD + 0.5 symbol (78.77 us) */
-#define R250_TFIX   (rp->tfix + (j.locked ? (int)(clean_early*SPS) : 0))   /* TXEARLY applies to locked captures only */    /* expected first fixed upchirp index at that aim (1.625 MS/s) */
+#define R250_TFIX   (rp->tfix + (j.locked ? (int)(j.early*SPS) : 0))   /* TXEARLY applies to locked captures only */    /* expected first fixed upchirp index at that aim (1.625 MS/s) */
 #define R250_WIN_NARROW 24   /* +-15 us first-pass timing window */
 #define ELRS_RING_LEAD_US 150 /* ring capture starts this long before the predicted SFD */
 #ifndef ELRS_PLAN_MARGIN_US
@@ -916,7 +916,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
 #endif
     const float SPS = 1.625f;
     const int target = (int)(100 * SPS);
-    int64_t rate_t = esp_timer_get_time();
+    int64_t rate_t = esp_timer_get_time(); bool after_reply = false;
 #define NLOCK ((unsigned)rp->ncap)
     dual.start = esp_timer_get_time();
     uint64_t w_wait = 0, w_acq = 0; unsigned caps = 0;
@@ -928,7 +928,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
     if (elrs_cap_pps) ELRS_REPLY("NOTE rate cap %u pps\n", elrs_cap_pps);
     for (unsigned k = 0; k < count; k++) {
         int b = 0;
-        int64_t tw0 = esp_timer_get_time();
+        int64_t tw0 = esp_timer_get_time(); bool before_reply = false;
         if (combo.active && ELRS_SERIAL_PENDING()) clean_poll();
         if (combo.active && tw0 >= combo.deadline) break;
         if (combo.active) {
@@ -1015,7 +1015,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                 /* retuning takes 0.7 ms on average, up to 2.7: only when the channel changes (every 4th slot) */
                 clean_fs4_now = clean_fs4;
                 if (clean_fs4_now) tune -= 2;
-                if (tune != elrs_tuned_mhz || !rx_ready || !clean_tune_once) { if (clean_fs4_now) s3_rx_tune(tune, 400); else set_rf_freq_offset(0, tune, s3_fofs); elrs_tuned_mhz = tune; }
+                if (tune != elrs_tuned_mhz || !rx_ready || !clean_tune_once) { if (clean_fs4_now) s3_quick_tune(tune, 400); else set_rf_freq_offset(0, tune, s3_fofs); elrs_tuned_mhz = tune; }
                 clean_t_tune = esp_timer_get_time();
                 off = 2.4e6f;
 #endif
@@ -1040,8 +1040,13 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
 #endif
             }
             j.n_slot = n; j.off = off; j.locked = locked; last_slot = n;
+            // the packet before a reply: record only its first half (all 64 data bits), then reply, then filter it
+            before_reply = combo.active && locked && split_mode && dual.hop && clean_fs4_now && tune.on && reply_late && tx_quick && !tune.dual &&
+                           rp->hz == 250 && combo.rx.denom && !((n + 1) & (combo.rx.denom - 1));
+            j.early = !locked ? 0 : before_reply || after_reply ? 10 : clean_early;     // half recordings: the last data symbol must fit
+            after_reply = before_reply;
             int64_t t_start = t_ref + ((int64_t)(n - n_ref) * (int64_t)P) +
-                              (dual.r250 ? (int64_t)R250_AIM_US - (locked ? clean_early : 0) : -(int64_t)(target / SPS));
+                              (dual.r250 ? (int64_t)R250_AIM_US - j.early : -(int64_t)(target / SPS));
             if (locked) last_cap_t = t_ref + ((int64_t)(n - n_ref) * (int64_t)P);
             if (t_start - esp_timer_get_time() > 50000) { vTaskDelay(1); continue; }   /* stale timing: re-plan */
             {
@@ -1061,7 +1066,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
         int64_t t0 = esp_timer_get_time();
         w_wait += t0 - tw0;
         j.whole = false;
-        if (clean_whole && rp->hz == 250 && combo.active && locked && split_mode && clean_fs4_now && dual.hop && elrs_vec_s1_diff >= 0 &&
+        if (clean_whole && !before_reply && rp->hz == 250 && combo.active && locked && split_mode && clean_fs4_now && dual.hop && elrs_vec_s1_diff >= 0 &&
             (clean_last_whole || (!clean_worker_busy && !uxQueueMessagesWaiting(dual_jobs)))) {
             if (!clean_capture_whole()) continue;
             j.whole = true;
@@ -1086,6 +1091,12 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             }
             clean_last_whole = 0;
             if (j.locked) {
+                if (before_reply) {        // playback overwrites the start of the recording: keep a copy
+                    memcpy(late_keep, (const void *)ELRS_SAMPLES, LATE_KEEP*4);
+                    reply_now = true; combo_slot(t_ref, n_ref, idx_ref); reply_now = false;
+                    memcpy((void *)ELRS_SAMPLES, late_keep, LATE_KEEP*4);
+                    elrs_tuned_mhz = 0;
+                }
                 int64_t w0 = esp_timer_get_time();
                 xQueueReceive(dual_free, &b, portMAX_DELAY);
                 clean_time(4, (int)(esp_timer_get_time()-w0));

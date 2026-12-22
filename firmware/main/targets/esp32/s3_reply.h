@@ -31,7 +31,23 @@ static bool combo_radio_idle(combo_radio_state_t *s) {
     return rx_ready && gain_applied && frequency_mhz==2440 && s3_fofs==0;
 }
 
-static void combo_radio_start(const combo_radio_state_t *s, int channel) {
+static int tx_quick = 1; static unsigned tx_unlocked;       // quick tuning for replies; replies not sent because the PLL was not in range
+extern void target_power_backoff(int), start_tx_tone_step(int, int, int, int, int, int);
+extern uint8_t phy_param[];
+// phy_txtone_start() with s3_quick_tune() in place of its slow full retune; the rest, and so the level, is the same.
+static bool tx_tone_start(unsigned mhz, int khz, int backoff) {
+    if (!s3_quick_tune(mhz, khz)) return false;
+    const int b = (int8_t)(backoff-12);
+    target_power_backoff(b);
+    const uint32_t r = REG_READ(0x60006000u);
+    REG_WRITE(0x60006000u, REG_READ(0x60006000u) | 2u);
+    REG_WRITE(0x60006000u, (REG_READ(0x60006000u) & 0xfffc03ffu) | (((((r & 0x3fc0000u) >> 18) + 9) & 255u) << 10));
+    g_phyFuns[188/4](0,0,0); g_phyFuns[188/4](1,0,0);
+    const unsigned v = g_phyFuns[40/4](40-(int8_t)phy_param[0x100+195],120,0);
+    start_tx_tone_step(1,0,v & 255u,0,0,0);
+    return s3_pll_ok();
+}
+static bool combo_radio_start(const combo_radio_state_t *s, int channel) {
     REG_WRITE(COMBO_ADC_REG,0);
     REG_WRITE(COMBO_DAC_REG,0);
     rom_pbus_xpd_rx_off();
@@ -47,7 +63,9 @@ static void combo_radio_start(const combo_radio_state_t *s, int channel) {
     rom_loopback_mode_en(0);
     txcal_debuge_mode();
     // ELRS channel frequency = 2400.4 + channel MHz. The PHY backoff argument is not a power reading.
-    phy_txtone_start(2400u + (unsigned)channel, 400, tune.backoff);
+    bool locked = true;
+    if (tx_quick) locked = tx_tone_start(2400u + (unsigned)channel, 400, tune.backoff);
+    else phy_txtone_start(2400u + (unsigned)channel, 400, tune.backoff);
     clean_trim_apply();
     for (unsigned i=0;i<3;i++) REG_CLR_BIT(combo_nco_regs[i],BIT(18));
     rom_set_txclk_en(1);
@@ -57,6 +75,8 @@ static void combo_radio_start(const combo_radio_state_t *s, int channel) {
     REG_WRITE(COMBO_DAC_REG,0);
     REG_WRITE(SRAM_OWNER_REG,(s->owner & ~15u)|4u);
     __asm__ volatile("memw" ::: "memory");
+    if (!locked) tx_unlocked++;
+    return locked;
 }
 
 static int IRAM_ATTR combo_dac_once(uint32_t target) {
@@ -73,9 +93,17 @@ static int IRAM_ATTR combo_dac_once(uint32_t target) {
     return duration<9000 ? -3 : 0;
 }
 
+static int back_quick = 1;
+// phy_txtone_stop() without its return to the Wi-Fi channel, which would be a slow full retune.
+static void tx_tone_stop(void) {
+    target_power_backoff(0);
+    start_tx_tone_step(0,0,0,0,0,0);
+    REG_WRITE(0x60006000u, REG_READ(0x60006000u) & ~2u);
+    g_phyFuns[188/4](0,0,0);
+}
 static void combo_radio_stop(const combo_radio_state_t *s) {
     REG_WRITE(COMBO_DAC_REG,0);
-    phy_txtone_stop();
+    if (tx_quick && back_quick) tx_tone_stop(); else phy_txtone_stop();
     txcal_work_mode();
     force_txon_mode(0,0,0);
     rom_loopback_mode_en(0);
