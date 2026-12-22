@@ -144,8 +144,8 @@ static bool slow_decode(const int16_t *q, int ny, const slow_fmt_t *f, int t_fix
         const float l = m[bi-1], c = m[bi], r = m[bi+1], slope = c - (l < r ? l : r);
         if (slope > 0) t += (int)lrintf(.5f * st * (r - l) / slope);
     }
-    // one more point on each side with more symbols
-    { const int d = st / 4 > 1 ? st / 4 : 1; const float a = slow_metric(q, ny, t - d, sf, sf >= 7 ? 1 : 5), b = slow_metric(q, ny, t, sf, sf >= 7 ? 1 : 5), c = slow_metric(q, ny, t + d, sf, sf >= 7 ? 1 : 5);
+    // one more point on each side with more symbols; not once the time is known well
+    if (sf < 7 || win > st) { const int d = st / 4 > 1 ? st / 4 : 1; const float a = slow_metric(q, ny, t - d, sf, sf >= 7 ? 1 : 5), b = slow_metric(q, ny, t, sf, sf >= 7 ? 1 : 5), c = slow_metric(q, ny, t + d, sf, sf >= 7 ? 1 : 5);
       const float slope = b - (a < c ? a : c); if (a > b && a > c) t -= d; else if (c > b) t += d; else if (slope > 0) t += (int)lrintf(.5f * d * (c - a) / slope); }
     // one sample moves the tone by half a bin: take the start where the reference chirps sit on a bin, not between two
     const int ra = sf >= 7 ? -17 * N / 4 : 0, step = sf >= 7 ? 8 : 0;         // first reference chirp; the second one's value is this much higher
@@ -197,6 +197,19 @@ static int slow_offset(int down, int up, int sf) {
     const int d = (down + up) & (M - 1); return d >= M / 2 ? d - M : d;
 }
 static int slow_off2; static float slow_quiet, slow_clear;       // of the last packet start
+static void slow_quiet_update(const int16_t *q, int ny) {       // the lowest level seen lately
+    float low = 1e9f;
+    for (int k = 0; k + 256 <= ny; k += 256) { int e = 0; for (int n = 0; n < 512; n += 5) e += abs(q[2*k+n]); const float m = e / 103.0f; if (m < low) low = m; }
+    slow_quiet = slow_quiet == 0 || low < slow_quiet ? low : slow_quiet + (low - slow_quiet) * .02f;
+}
+// A strong transmitter is also heard one channel away, but there the filter cuts pieces out of every chirp: loud, yet unclear.
+// Compares the clarity (score) with what this loudness should give. Measured: own channel 1.0-1.6, leaked 0.4.
+static bool slow_own(const int16_t *q, int from, int to, int sf, float score) {
+    int e = 0, n = 0; for (int k = 2 * (from < 0 ? 0 : from); k < 2 * to; k += 5, n++) e += abs(q[k]);
+    const float lev = (float)e / (n + 1), x = slow_quiet / (lev + 1), full = .57f * (1 << sf) * (1 - x * x);
+    slow_clear = full > 0 ? score / full : 1;
+    return slow_clear > .6f || lev < 2.5f * slow_quiet;
+}
 // Look for a packet start (2.25 down-chirps, then 2 up-chirps) anywhere in the buffer. Returns the start of the first down-chirp or -1.
 static int slow_find(const int16_t *q, int ny, int sf, float *score) {
     if (!slow_init(sf)) return -1;
@@ -223,16 +236,9 @@ static int slow_find(const int16_t *q, int ny, int sf, float *score) {
         if (d > bs) { bs = d; bt = t; }
     }
     *score = bs / 4;
-    // A strong transmitter is also heard one channel away, but there the filter cuts pieces out of every chirp: loud, yet unclear.
-    // Compare with the clarity this loudness should give. Quiet: the lowest level seen lately.
-    float low = 1e9f, lev = 0;
-    for (int k = 0; k + 256 <= ny; k += 256) { int e = 0; for (int n = 0; n < 512; n += 5) e += abs(q[2*k+n]); const float m = e / 103.0f; if (m < low) low = m; }
-    slow_quiet = slow_quiet == 0 || low < slow_quiet ? low : slow_quiet + (low - slow_quiet) * .02f;
-    { int e = 0, n = 0; for (int k = 2 * (bt + (sf >= 7 ? -2 * N : 0)); k < 2 * (bt + 2 * N); k += 5, n++) e += abs(q[k]); lev = (float)e / n; }
-    const float x = slow_quiet / (lev + 1), full = .57f * (1 << sf) * (1 - x * x);
-    slow_clear = full > 0 ? *score / full : 1;
+    slow_quiet_update(q, ny); const bool own = slow_own(q, bt + (sf >= 7 ? -2 * N : 0), bt + 2 * N, sf, *score);
     { const int x = slow_sym(q, ny, bt, sf, false, &r), y = slow_sym(q, ny, bt + up, sf, true, &r) - (sf >= 7 ? 8 : 1); slow_off2 = slow_offset(x, y, sf); }
-    return slow_clear < .6f ? -2 : bt;                  // measured: own channel 1.0-1.6, leaked 0.4
+    return own ? bt : -2;
 }
 // CRC-16 of the 13-byte packets (polynomial 0x3D65); returns the start value that makes the packet valid.
 static uint16_t slow_crc16(const uint8_t *d, int n, uint16_t c) {

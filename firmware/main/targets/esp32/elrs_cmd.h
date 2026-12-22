@@ -567,7 +567,7 @@ static void dual_worker(void *arg) {
                 const bool full = slow_decode(STREAM_Q, j.ny, &fmt, t_fix, win, &o);
                 clean_aq[2]++;
                 d[0].t_sfd = o.t_fix - (9 * (2 << rp->sf)) / 4; d[0].kfix = o.kfix; d[0].nsym = o.nsym;
-                if (full && o.score > (j.locked ? 0 : 1.6f * (.69f * rp->sf + .6f))) {
+                if (full && (j.locked || (o.score > 1.6f * (.69f * rp->sf + .6f) && slow_own(STREAM_Q, o.t_fix, o.t_fix + 8 * (2 << rp->sf), rp->sf, o.score * 1.25f)))) {
                     clean_aq[3]++; stream_score = o.score;
                     // the checksum's start value: the link's key, with the slot number mixed in except in SYNC packets
                     const unsigned type = o.p[0] & 3, x = rp->nb == 13 ? slow_crc16_init(o.p) ^ dual.base16 : (unsigned)elrs_ota4_solve_init(o.p) ^ dual.base;
@@ -1092,9 +1092,10 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             portEXIT_CRITICAL(&dual.mux);
             now = esp_timer_get_time(); bool go = true;
             if (phase) {
-                j.early = locked ? 0 : 60; j.wide = (int)(j.early * SPS);       // the last packet is less than 0.3 s ago
+                j.early = !locked ? 60 : rp->sf == 7 ? -177 : 0;       // SF7 while locked: only the second sync chirp, or the time per packet is too short
+                j.wide = (int)(60 * SPS);       // the last packet is less than 0.3 s ago
                 const int64_t first = t_ref + (int64_t)rp->aim - j.early;                                  // recording start for slot n_ref
-                n = n_ref + (int32_t)((now + 200 - first) / rp->us) + 1;
+                n = n_ref + (int32_t)((now + (locked ? 110 : 200) - first) / rp->us) + 1;
                 if (n <= last_slot && last_slot - n < 8) n = last_slot + 1;
                 if (locked) ch = combo_channel(n, n_ref, idx_ref);
                 else if (stage == 1) {                      // slot number known: after this hop, try the three possible places in turn

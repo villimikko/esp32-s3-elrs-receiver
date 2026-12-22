@@ -55,7 +55,9 @@ static bool IRAM_ATTR stream_capture(void) {
     if (!gain_applied) { stream_st.fail[0]++; return false; }
     const int total=stream_want*128/13+200;                                     // samples at 16 MS/s, with the filter's tail
     uint32_t *const bank[2]={IQ_BUFFER,WHOLE_B1}; static const uint32_t own[2]={4u,2u};
+    // First bank change: placed so that the last one comes about 10000 samples before the end. Then core 0 has caught up when the recording stops.
     int at=WHOLE_SWITCH;
+    if (total>WHOLE_SWITCH+10000) { const int step=16384-STREAM_STEP, a=(total-10000)%step; if (a-(total-10000)/step*STREAM_STEP>2000) at=a; }
     stream_mark(bank[0],at); stream_mark(bank[1],at-STREAM_STEP);
     rx_filter_apply();
     const uint32_t owner=REG_READ(SRAM_OWNER_REG), ctrl=0x24000u|(1u<<16);
@@ -78,7 +80,8 @@ static bool IRAM_ATTR stream_capture(void) {
             REG_WRITE(COMBO_ADC_REG,0); REG_WRITE(SRAM_OWNER_REG,owner);
             end=from+left; if (turn && end>=16384) end-=16384;
         } else {
-            if (turn) while (stream_at()>=from-64) if (esp_timer_get_time()-t0>12000) goto fail;             // wait for the wrap
+            if (turn) { while (stream_at()>=from-64) if (esp_timer_get_time()-t0>12000) goto fail; }        // wait for the wrap
+            else { while (esp_timer_get_time()-t0<40 || stream_at()>at-400) if (esp_timer_get_time()-t0>200) goto fail; }    // the counter still shows the last recording's end
             const int here=stream_at(); if (at-here<late) late=at-here;
             if (here>at-60 || (int)(esp_timer_get_time()-t0)*16>done+(turn ? turn_len : at)) { why=3; goto fail; }      // a whole lap late looks like on time
             while (stream_at()<at-300) if (esp_timer_get_time()-t0>12000) goto fail;
