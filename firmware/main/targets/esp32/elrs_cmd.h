@@ -1138,7 +1138,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             if (go && phase && clean_t_tune > t_start - (int)clean_lat + 30) { clean_skipped++; last_slot = n; go = false; }
             if (!go) { for (int q = 0; q < held; q++) xQueueSend(dual_free, &tk[q], 0); if ((k & 7) == 7) vTaskDelay(1); continue; }
             j.slow = true; j.pipe = held == 1; j.buf = j.pipe ? tk[0] : 0; j.n_slot = n; j.locked = locked; if (phase) last_slot = n;
-            j.ch = ch; stream_start(want, j.buf, j.pipe); stream_ctx_t *const c = &stream_c[j.buf];
+            j.ch = ch; stream_start(want, j.buf, j.pipe ? rp->slow : 0); stream_ctx_t *const c = &stream_c[j.buf];
             xQueueSend(dual_jobs, &j, portMAX_DELAY);
             if (phase) elrs_wait_until(t_start - (int)clean_lat);
             const int64_t t0 = esp_timer_get_time(); const bool good = stream_capture();

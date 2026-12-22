@@ -24,6 +24,6 @@ static DRAM_ATTR const elrs_rate_t elrs_rates[] = {          // in RAM: used bet
     { 2000, 500, 32, 0, 0, 0,  -55.f, 90, 70, 0, 8, 1, 2, 0, 0, false},      // F500
     { 1000, 500, 31, 0, 0, 0,  -55.f, 90, 70, 0, 8, 1, 2, 0, 0, false},      // D500
     { 1000, 250, 30, 0, 0, 0,  -55.f, 90, 70, 0, 8, 1, 2, 0, 0, false},      // D250
-    { 1000,1000, 33, 0, 0, 0,  -55.f, 90, 70, 0, 8, 1, 2, 0, 0, false},      // F1000, never tested
+    { 1000,1000, 33, 0, 0, 0,  -55.f, 90, 70, 0, 8, 1, 2, 0, 0, true},       // F1000
 };
 static const elrs_rate_t *volatile rp = &elrs_rates[0];

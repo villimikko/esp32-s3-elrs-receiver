@@ -61,10 +61,11 @@ static int IRAM_ATTR stream_edge(const uint32_t *p, int at) {            // samp
 }
 static void stream_mark(uint32_t *p, int at) { for (int k=0; k<WHOLE_GUARD; k++) p[at+k]=WHOLE_MARK; }
 // Records for `want` samples of STREAM_Q; core 1 must be in stream_filter(). Returns false on failure.
-static void stream_start(int want, int ctx, bool big) {     // ring size changes only while core 1 is idle
-    const int most=big ? STREAM_PIPE : STREAM_MAXQ; stream_ctx_t *const c=&stream_c[ctx], *const o=&stream_c[!ctx]; const unsigned next=(o->start+o->in+15)&~15u;
+enum { STREAM_MID=2048, STREAM_MIDQ=1024 };                 // the ring for FLRC, right after its short result; FLRC_WORK is behind it
+static void stream_start(int want, int ctx, int big) {      // big: 0 small ring, 1 large, 2 FLRC. The size changes only while core 1 is idle
+    const int most=big==2 ? STREAM_MIDQ : big ? STREAM_PIPE : STREAM_MAXQ; stream_ctx_t *const c=&stream_c[ctx], *const o=&stream_c[!ctx]; const unsigned next=(o->start+o->in+15)&~15u;
     stream_want=want>most ? most : want; stream_cur=ctx; stream_begun=false; memset(stream_state,0,16); stream_cost[0]=stream_cyc[0]; stream_cyc[0]=0;
-    stream_ring=big ? STREAM_BIG_RING : stream_small; stream_size=big ? STREAM_BIG : STREAM_RING; stream_cost[2]=stream_cyc[2]; stream_cyc[2]=0;
+    stream_ring=big==2 ? STREAM_Q+2*STREAM_MIDQ : big ? STREAM_BIG_RING : stream_small; stream_size=big==2 ? STREAM_MID : big ? STREAM_BIG : STREAM_RING; stream_cost[2]=stream_cyc[2]; stream_cyc[2]=0;
     c->want=stream_want; c->in=c->out=0; c->end=0; c->start=next; __asm__ volatile("memw" ::: "memory"); c->fin=false;
 }
 static bool IRAM_ATTR stream_capture(void) {
