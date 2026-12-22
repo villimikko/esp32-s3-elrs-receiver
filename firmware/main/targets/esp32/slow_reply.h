@@ -104,8 +104,9 @@ static __attribute__((noinline)) int IRAM_ATTR slow_play(uint32_t first) {
     }
     return 0;
 }
-int slow_text(char *h, int n) {
-    const int r=snprintf(h,n,"TXS slow prep=%dus copy=%dus slack=%dus setup=%d/%dus shift=%.0fkHz key=%d attempts=%u planned=%u err=%u last=%d acks=%u unlocked=%u\n",slow_prep_us,slow_copy_max,clean_min_slack/240,tx_setup,tx_setup_max,
+static int slow_text(char *h, int n) {
+    const int r=snprintf(h,n,"TXS slow prep=%dus copy=%dus slack=%dus setup=%d/%dus shift=%.0fkHz key=%d attempts=%u planned=%u err=%u last=%d acks=%u unlocked=%u\n",
+        slow_prep_us,slow_copy_max,clean_min_slack/240,tx_setup,tx_setup_max,
         (double)(flrc_shift*1e-3f),(int)flrc_key_ok,combo.attempts,combo.planned,combo.errors,clean_last_status,combo.data_acks,tx_unlocked);
     clean_min_slack=1<<30; return r;
 }

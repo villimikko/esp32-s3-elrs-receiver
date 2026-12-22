@@ -2,7 +2,6 @@
 #pragma once
 #include "telemetry.h"
 #include "esp_system.h"
-#define COMBO_LOG(...) ((void)0)
 #include "turnaround.h"
 static int slow_lead(void); static bool slow_prepare(const uint8_t pkt[8], int32_t slot);        // slow_reply.h
 static struct {
@@ -16,7 +15,7 @@ static struct {
     bool data_wait;
     uint8_t data_ack_prev;
     int64_t data_cooldown;
-    unsigned data_sent[3], data_acks;
+    unsigned data_sent, data_acks;
     int64_t started, last_ack_time;
 } combo;
 
@@ -24,10 +23,7 @@ static struct {
 // when the receiver drops lock and starts a new packet history.
 static void combo_record(const uint8_t *p, int32_t slot, int64_t stamp, int index,
                          int rssi, int snr, int latency, bool complete) {
-    if (!complete) {
-        // Keep reconstructed packets out of the measured statistics.
-        return;
-    }
+    if (!complete) return;              // keep reconstructed packets out of the measured statistics
     record_frame(&combo.rx,p,slot,stamp,dual.base,combo.u4,dual.u5,index,rssi,snr,latency);
     if (combo.rx.rejected_sync) combo.inhibited=true;
 }
@@ -48,8 +44,8 @@ static int link_rate(int64_t now) {
     return rate;
 }
 
-// For the 250 Hz profile the SFD is 1260 us after the slot edge.
-// The previous 3328 us frame ends 672 us before the next edge.
+// Sends a reply if the next telemetry slot is close. ref, nref, index: packet time, slot number and hop index of the last reference.
+// Returns true when it used the radio.
 static bool combo_slot(int64_t ref, int32_t nref, int index) {
     int64_t now=esp_timer_get_time();
     if (!tune.on || (rp->slow && !rp->launch)) return false;
@@ -68,7 +64,6 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
         portEXIT_CRITICAL(&dual.mux);
         if (rc>combo.after-(reply_now ? 4*rp->us : 0)) {     // decoding runs behind in that case
             combo.resumed++;
-            COMBO_LOG("RESUMED delay=%lld\n",(long long)(rc-combo.after));
             combo.after=0;
         }
     }
@@ -84,7 +79,8 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     const bool late=reply_late && tx_quick && rp->code==27 && !tune.dual;
     if (late!=reply_now) return false;
     const int lead=rp->slow ? slow_lead() : reply_now ? LATE_SETUP : tx_quick && rp->hz==500 ? 700 : clean_lead;
-    if (sfd-now>(reply_now ? 4000 : rp->code!=27 ? rp->launch+lead+(rp->slow==2 ? 1500 : 500)+rp->us : tune.dual ? clean_plan_dual : clean_plan) || sfd-now<rp->launch+lead+(reply_now ? 0 : 100)) return false;   // must leave time for the radio setup
+    const int earliest=reply_now ? 4000 : rp->code!=27 ? rp->launch+lead+(rp->slow==2 ? 1500 : 500)+rp->us : tune.dual ? clean_plan_dual : clean_plan;
+    if (sfd-now>earliest || sfd-now<rp->launch+lead+(reply_now ? 0 : 100)) return false;      // must leave time for the radio setup
     history_t snap;
     bool blocked;
     portENTER_CRITICAL(&dual.mux);
@@ -114,12 +110,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     const unsigned seed=combo.rf ? dual.base : 0x1234;
     bool ok=(!combo.rf || !blocked) && prepare_stats(&snap,slot,launch,seed,pkt);
     if (ok && use_data) prepare_data(pkt,pkg,slot,seed);
-    if (!ok || launch>=combo.deadline-40000 || ELRS_SERIAL_PENDING()) {
-        COMBO_LOG("SLOT sync=%u reject=%u rc=%u armed=%d arm_count=%u ok=%d\n",
-                  snap.match_count,snap.rejected_sync,snap.rc_count,snap.armed,
-                  snap.armed_count,ok);
-        return false;
-    }
+    if (!ok || launch>=combo.deadline-40000 || ELRS_SERIAL_PENDING()) return false;
 
     if (combo.rf) {
         // Continuous link: start PHY setup early; the SX1280 RX window is wide
@@ -127,7 +118,10 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
         // Bank 1 may be lent to the DAC only while core 1 is idle.
         if (tune.dual) {
             elrs_job_t q;           // take back a decode that has not started
-            if (xQueueReceive(dual_jobs, &q, 0) == pdTRUE && q.buf >= 0) { int b=q.buf; xQueueSend(dual_free, &b, 0); if (q.whole) { b=1; xQueueSend(dual_free, &b, 0); } }   /* a whole job holds both tokens */
+            if (xQueueReceive(dual_jobs, &q, 0) == pdTRUE && q.buf >= 0) {
+                int b=q.buf; xQueueSend(dual_free, &b, 0);
+                if (q.whole) { b=1; xQueueSend(dual_free, &b, 0); }      // a whole job holds both tokens
+            }
             while ((clean_worker_busy || uxQueueMessagesWaiting(dual_jobs)) && esp_timer_get_time()<launch-1500) esp_rom_delay_us(5);
         }
         else if (!reply_now && esp_timer_get_time() < launch-lead) elrs_wait_until(launch-lead);
@@ -160,8 +154,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     if (rp->slow) { if (!slow_prepare(pkt,slot)) return false; } else plan_packet(pkt);
     combo.planned++;
     combo.attempts++;
-    int elapsed=0;
-    int status=combo_turnaround(updated+clean_shift,combo.rf,ch,&elapsed);
+    int status=combo_turnaround(updated+clean_shift,combo.rf,ch);
     clean_last_status=status;
     clean_launch=launch;
     clean_power_apply();
@@ -169,13 +162,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
         (int)slot,ch,status,(int)use_data,pkg,clean_prev,snap.latency,(int)(updated-launch),snap.rssi,pkt[4],clean_shift,clean_amp);
     clean_prev=-1;
     if (status) combo.errors++;
-    if (use_data) combo.data_sent[pkg==1?0:pkg==2?1:2]++;
+    if (use_data) combo.data_sent++;
     combo.after=esp_timer_get_time();
-    if (use_data)
-        COMBO_LOG("FRAME data pkg=%u result=%d total_us=%d ch=%d\n",pkg,status,elapsed,ch);
-    else
-        COMBO_LOG("FRAME stats result=%d total_us=%d lq=%u rssi=%d snrq=%d age=%lld ch=%d\n",
-                  status,elapsed,pkt[4],snap.rssi,snap.snr_q4,
-                  (long long)(updated-snap.rc_time),ch);
     return true;
 }

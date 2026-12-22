@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Record packets of any length (up to about 6 ms) for the slow rates. The radio fills SRAM banks 2 and 1 in turn; core 0 filters each
+// Record packets of any length for the slow and full-resolution LoRa rates and FLRC. The radio fills SRAM banks 2 and 1 in turn; core 0 filters each
 // bank to 1.625 MS/s as soon as the radio has moved on. Every bank change comes 1000 samples earlier than the one before, so the
 // radio never overwrites samples that are not filtered yet. Bank 0 holds the result. After clean_whole.h.
 #pragma once
-#define SLOW_MEM 0x3fcbe400u                            // end of bank 0. At these rates the chirp table (WAVES) is not in memory: no replies yet
+#define SLOW_MEM 0x3fcbe400u                            // end of bank 0; at these rates the chirp table (WAVES) is not in memory
 #include "elrs_slow.h"
 #define FLRC_WORK ((flrc_work_t *)0x3fcb7000u)          // FLRC recordings are short, so the second half of bank 0 is free
 #define FLRC_ATTR IRAM_ATTR

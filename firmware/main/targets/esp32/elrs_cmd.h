@@ -367,7 +367,9 @@ static bool elrs_fhss_command(const char *line) {
  * ------------------------------------------------------------------------------------------- */
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
-typedef struct { int buf; int late; int early; bool whole, slow, pipe; int wide, cand, ch; int64_t t0; int32_t n_slot; float off; unsigned ncap; bool locked; bool ring; int exp_idx;
+typedef struct { int buf; int late; int early; bool whole;
+                 bool slow, pipe; int wide, cand, ch;      // clean_stream.h: two at a time; time window, trial place in the hop list or -1, channel
+                  int64_t t0; int32_t n_slot; float off; unsigned ncap; bool locked; bool ring; int exp_idx;
                  bool split; int ny; int rssi, snr_q4, latency; const int8_t *raw; } elrs_job_t;
 /* split jobs: core 0 has already channelised the burst into chbuf[buf] (ny samples); core 1 only searches/demods.
    raw jobs: the worker reads the capture bank directly (core 0 waits for it). */
@@ -427,8 +429,14 @@ static void clean_send(int ok, const elrs_job_t *j, const elrs_lora_decode_t *d)
     clean_dump--;
 }
 static flrc_out_t flrc_seen;
-int flrc_text(char *h, int n) { const flrc_out_t f = flrc_seen; return snprintf(h, n, "TXS flrc clear=%.2f cfo=%.0fkHz cost=%d filter1=%uus filter2=%uus wait=%uus want=%d\n", (double)f.clear, (double)(f.cfo * 1e-3f), f.cost, (unsigned)(stream_cost[0]/240), (unsigned)(stream_cost[1]/240), (unsigned)(stream_cost[2]/240), stream_want); }
-unsigned lg[12]; static int place_hits[3], place_hop[3], place_tries, trial, trial_ok;        // locking on without a SYNC packet
+static int flrc_text(char *h, int n) {
+    const flrc_out_t f = flrc_seen;
+    return snprintf(h, n, "TXS flrc clear=%.2f cfo=%.0fkHz cost=%d filter1=%uus filter2=%uus wait=%uus want=%d\n", (double)f.clear, (double)(f.cfo * 1e-3f), f.cost,
+                    (unsigned)(stream_cost[0]/240), (unsigned)(stream_cost[1]/240), (unsigned)(stream_cost[2]/240), stream_want);
+}
+// Locking on without a SYNC packet. Its channel is at 3 places in the hop list: valid packets and last hop per place, tries so far;
+// after the lock a trial of 32 slots.
+static int place_hits[3], place_hop[3], place_tries, trial, trial_ok;
 // How much longer the transmitter's slot is than ours (two crystals), as a fraction. Learned at any rate, needed where seconds pass between packets.
 static int64_t clock_at; static int32_t clock_n;
 static void clock_learn(int64_t t, int32_t n, bool locked) {        // t: measured packet time in slot n
@@ -466,31 +474,31 @@ static void dual_worker(void *arg) {
         if (j.slow) {
             const slow_fmt_t fmt = {rp->sf, rp->cr, rp->nb}; slow_out_t o; stream_score = 0;
             memset(d, 0, sizeof d);
-            int t_fix = rp->tfix + (int)(j.early * SPS), win = j.locked ? rp->wide : j.wide; bool look = true, fl = false; flrc_out_t f;
+            int t_fix = rp->tfix + (int)(j.early * SPS), win = j.locked ? rp->wide : j.wide; bool decode = true, flrc_ok = false; flrc_out_t f;
             if (rp->slow == 2) {
                 // Packets leaking in from the next channel are less clear (0.47-0.55) than own ones (0.68). Weak ones are too: allow them a quarter of the time.
                 const float own = (tb >> 20 & 3) == 3 ? .5f : .62f;
                 t_fix -= j.late * 13 / 8;
-                if (j.locked || dual.phase) fl = flrc_decode(STREAM_Q, j.ny, t_fix - win, t_fix + win, &f);
+                if (j.locked || dual.phase) flrc_ok = flrc_decode(STREAM_Q, j.ny, t_fix - win, t_fix + win, &f);
                 else {
                     clean_aq[0]++;
-                    if (own > .6f) for (int a = 0; (a = flrc_rise(STREAM_Q, j.ny, a)) >= 0 && !fl; a += 64) fl = flrc_decode(STREAM_Q, j.ny, a - 24, a + 96, &f) && f.clear > own && f.cost < 400;
-                    else for (int a = 0; a < j.ny - FLRC_SPAN && !fl; a += 540) fl = flrc_decode(STREAM_Q, j.ny, a, a + 545, &f) && f.clear > own && f.cost < 1500;       // weak: search everything, slow
-                    look = fl;                                    // the whole packet is there: its checksum decides
+                    if (own > .6f) for (int a = 0; (a = flrc_rise(STREAM_Q, j.ny, a)) >= 0 && !flrc_ok; a += 64) flrc_ok = flrc_decode(STREAM_Q, j.ny, a - 24, a + 96, &f) && f.clear > own && f.cost < 400;
+                    else for (int a = 0; a < j.ny - FLRC_SPAN && !flrc_ok; a += 540) flrc_ok = flrc_decode(STREAM_Q, j.ny, a, a + 545, &f) && f.clear > own && f.cost < 1500;       // weak: search everything, slow
+                    decode = flrc_ok;                                    // the whole packet is there: its checksum decides
                 }
-                if (fl && !j.locked && f.clear < own) fl = false;
-                if (fl) { flrc_seen = f; d[0].t_sfd = (int)(f.t + .5f); }
+                if (flrc_ok && !j.locked && f.clear < own) flrc_ok = false;
+                if (flrc_ok) { flrc_seen = f; d[0].t_sfd = (int)(f.t + .5f); }
             } else if (!j.locked && !dual.phase) {
                 float sc; const int t = slow_find(STREAM_Q, j.ny, rp->sf, &sc), N = 2 << rp->sf;
-                clean_aq[0]++; look = false;
+                clean_aq[0]++; decode = false;
                 if (t >= 0) {
                     sfd_only_hit = true; d[0].t_sfd = t; stream_score = sc;
-                    t_fix = t + 9 * N / 4; win = N / 16; look = t_fix + win + (slow_fixed(rp->sf) + slow_symbols(&fmt)) * N <= j.ny;      // the whole packet is here already
+                    t_fix = t + 9 * N / 4; win = N / 16; decode = t_fix + win + (slow_fixed(rp->sf) + slow_symbols(&fmt)) * N <= j.ny;      // the whole packet is here already
                 }
             }
-            if (look) {
+            if (decode) {
                 bool full = false;
-                if (rp->slow == 2) { memset(&o, 0, sizeof o); if (fl) { full = true; memcpy(o.p, f.p, 8); o.t_fix = (int)(f.t + .5f); } }
+                if (rp->slow == 2) { memset(&o, 0, sizeof o); if (flrc_ok) { full = true; memcpy(o.p, f.p, 8); o.t_fix = (int)(f.t + .5f); } }
                 else full = slow_decode(STREAM_Q, j.ny, &fmt, t_fix, win, &o);
                 clean_aq[2]++;
                 d[0].t_sfd = o.t_fix - (rp->slow == 2 ? 0 : (9 * (2 << rp->sf)) / 4); d[0].kfix = o.kfix; d[0].nsym = o.nsym;
@@ -537,8 +545,6 @@ static void dual_worker(void *arg) {
                     d[0].t_sfd + (9 * (2 << rp->sf)) / 4, d[0].kfix, (double)stream_score, rp->sf, (int)j.locked, j.rssi, j.early, j.cand, j.ch);
                 burst_serial_send(h, n); burst_serial_send((const void *)STREAM_Q, j.ny * 4); clean_dump--;
             }
-            obs_off = 0.4e6f;
-            clean_time(8, (int)(esp_timer_get_time() - tb));
         } else if (dual.r250 && j.locked && j.ring) {
             /* whole packet in the window: SFD search near the predicted index, all LI parity must pass */
             cfg.search_lo = j.exp_idx - (int)(40 * SPS); cfg.search_hi = j.exp_idx + (int)(40 * SPS);
@@ -950,7 +956,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                 rate_t = tw0; seen = dual.acq_pkts;
                 if (dual.locked && combo.rx.match_count && rp != rate_last) rate_store();
             }
-            if (rate_force ? rp->code != rate_force : !dual.locked && tw0 - rate_t > (rp == rate_last ? 25000000 : 12000000)) {      // finding a link can take 20 s; longest at the last good rate       // nothing found at this rate: try the next one
+            if (rate_force ? rp->code != rate_force : !dual.locked && tw0 - rate_t > (rp == rate_last ? 25000000 : 12000000)) {      // nothing found: next rate; longest at the last good one
                 int tk[2]; for (int q = 0; q < nbuf; q++) xQueueReceive(dual_free, &tk[q], portMAX_DELAY);
                 do rp = rp == elrs_rates + sizeof elrs_rates / sizeof *elrs_rates - 1 ? elrs_rates : rp + 1; while (rate_force && rp->code != rate_force);
                 portENTER_CRITICAL(&dual.mux);
@@ -1016,13 +1022,12 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
         portEXIT_CRITICAL(&dual.mux);
         if (combo.active && locked && combo_slot(t_ref, n_ref, idx_ref)) { elrs_tuned_mhz = 0; continue; }
         if (rp->slow) {
-            // Slow and full-resolution rates: whole packets, one at a time. Without a lock: stay on the SYNC channel, find a packet start, then
-            // decode every slot there until a SYNC packet gives the place in the hop sequence.
+            // Slow and full-resolution LoRa rates and FLRC: whole packets. Without a lock: stay on the SYNC channel until a valid packet gives
+            // the slot number, then try the three possible places in the hop list.
             int64_t now = esp_timer_get_time(), t_start = now; clean_t_plan = now; int32_t n = 0; int ch = 40;
             const int N = 2 << rp->sf; int want = rp->slow == 2 ? rp->us * 13 / 8 + 650 : rp->sf < 7 ? 5200 : rp->sf == 7 ? 9472 : 14000; j.early = 0; j.cand = -1;
             const bool two = rp->pipe;           // too fast for one after the other: record the next one while core 1 decodes
             int tk[2], held = two && locked ? 1 : nbuf; for (int q = 0; q < held; q++) xQueueReceive(dual_free, &tk[q], portMAX_DELAY);
-            const int lw = (int)(esp_timer_get_time() - now);
             portENTER_CRITICAL(&dual.mux);
             phase = dual.phase; locked = dual.locked; const int stage = dual.nonce_stage; t_ref = dual.t_ref; n_ref = dual.n_ref; idx_ref = dual.idx_ref;
             portEXIT_CRITICAL(&dual.mux);
@@ -1034,7 +1039,6 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                 const int64_t first = t_ref + (int64_t)rp->aim - j.early;                                  // recording start for slot n_ref
                 n = n_ref + (int32_t)((now + (locked ? (rp->slow == 2 ? 70 : 110) : 200) - first) / rp->us) + 1;
                 if (n <= last_slot && last_slot - n < 8) n = last_slot + 1;
-                if (locked) { const int gap = n - last_slot - 1; if (gap > 0 && gap < 50) { lg[n >> rp->hop != last_slot >> rp->hop] += gap; } lg[2]++; lg[3] += lw; if (lw > 100) lg[4]++; const int late = (int)(now - (t_ref + (int64_t)rp->aim - j.early + (int64_t)(last_slot + 1 - n_ref) * rp->us)); if (late > -400 && late < 1000) { lg[5]++; lg[6] += late + 400; if (late > -70) lg[7]++; } }
                 if (locked) ch = combo_channel(n, n_ref, idx_ref);
                 else if (stage == 1) {                      // slot number known: after this hop, try the three possible places in turn
                     const int hops = (n >> rp->hop) - (n_ref >> rp->hop);
@@ -1060,7 +1064,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             const int64_t t0 = esp_timer_get_time(); const bool good = stream_capture();
             const int lat = (int)(combo_adc_time - t0); if (good && lat < 400) clean_lat += (lat - clean_lat) / 16;
             c->late = phase ? (int)(combo_adc_time - t_start) : 0; c->t0 = combo_adc_time; c->rssi = (int16_t)phy_get_rssi(); c->snr_q4 = c->rssi * 4 - (int16_t)phy_get_noise_floor();
-            __asm__ volatile("memw" ::: "memory"); c->end = good ? 1 : -1; lg[8] += (unsigned)(esp_timer_get_time() - t0); lg[9]++; lg[10] += (unsigned)(t0 - clean_t_tune); lg[11] += (unsigned)(clean_t_tune - now);
+            __asm__ volatile("memw" ::: "memory"); c->end = good ? 1 : -1;
             caps++;
             if ((k & (rp->pipe ? 63 : 7)) == (rp->pipe ? 63 : 7)) vTaskDelay(1);      // for the idle task; costs a packet at the fast rates
             continue;

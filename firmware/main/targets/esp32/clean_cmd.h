@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Serial control while the link runs: TXP 0|1 (dynamic power), TXL 0|1 (line per reply), TXG code (receive gain 30-82), TXF 0|1 (weak-signal repair), TXA 0|1 (avoid crowded channels), TXE us (setup lead), TXO us (launch shift), TXD i q (pin DC trim), TXT?, TXON, TXOFF, TXT dual ns amp backoff taper mi mq di dq [gsel gval]
+// Serial control while the link runs. For users: BIND, TXON, TXOFF, TXSAY text|text, MODEL n, TXRATE n (number from rates.h, 0 = search),
+// TXN? (packets, replies), TXACQ? (lock), TXHEAT? (chip temperature), TXSR? (slow and FLRC replies), TXFL? (last FLRC packet), TXST? (recording).
+// The rest is for bench tests: settings are not stored, and TXT cannot raise the amplitude above the tested level.
 #pragma once
 static unsigned elrs_tuned_mhz;      // defined in elrs_cmd.h
 static const elrs_rate_t *rate_last = &elrs_rates[0];       // the rate of the last link, stored
@@ -22,6 +24,7 @@ static int chip_temp(void) {                 // inside the chip, in C, with the 
     extern int16_t phy_get_tsens_value(void); static int fix, known; if (!known) { fix=temperature_sensor_ll_load_calib_param(); known=1; }
     return (int)lrintf(phy_get_tsens_value()-fix/10.f);
 }
+static int flrc_text(char *h, int n);          // elrs_cmd.h
 static int rate_force; static bool clean_quit;          // test: stay at this rate number (0 = search); leave the link for the raw commands
 static void clean_poll(void) {
     char l[128];
@@ -52,9 +55,8 @@ static void clean_poll(void) {
     }
     if (!strcmp(l,"TXQUIT")) { clean_quit=true; ELRS_REPLY("TXOK quit\n"); return; }
     if (!strcmp(l,"TXHEAT?")) { ELRS_REPLY("TXS heat temp=%d on=%d amp=%d\n",chip_temp(),(int)tune.on,(int)tune.amp); return; }     // temperature inside the chip, C
-    if (!strcmp(l,"TXSR?")) { extern int slow_text(char *,int); char h[200]; burst_serial_send(h,slow_text(h,sizeof h)); return; }     // replies at the slow rates
-    if (!strcmp(l,"TXFL?")) { extern int flrc_text(char *,int); char h[160]; burst_serial_send(h,flrc_text(h,sizeof h)); return; }     // last FLRC packet: clearness, offset, repaired errors
-    if (!strcmp(l,"TXLG?")) { extern unsigned lg[12]; const unsigned n=lg[2]?lg[2]:1,m=lg[9]?lg[9]:1; ELRS_REPLY("TXS lost same=%u hop=%u plans=%u queue_avg=%u queue_long=%u late_seen=%u late_avg=%d too_late=%u capture=%u wait=%u tune=%u\n",lg[0],lg[1],lg[2],lg[3]/n,lg[4],lg[5],(int)(lg[5]?lg[6]/lg[5]:0)-400,lg[7],lg[8]/m,lg[10]/m,lg[11]/m); memset(lg,0,sizeof lg); return; }
+    if (!strcmp(l,"TXSR?")) { char h[200]; burst_serial_send(h,slow_text(h,sizeof h)); return; }     // replies at the slow rates
+    if (!strcmp(l,"TXFL?")) { char h[160]; burst_serial_send(h,flrc_text(h,sizeof h)); return; }     // last FLRC packet: clearness, offset, repaired errors
     if (!strcmp(l,"TXST?")) {
         ELRS_REPLY("TXS stream ok=%u fails=%u,%u,%u,%u,%u us=%d margin=%d turns=%d score=%.1f phase=%d locked=%d sfd=%u looks=%u tries=%u good=%u valid=%u misses=%u rate=%d dec=%u/%d heap=%u skipped=%u simd=%d ny=%d clock=%.1fppm locks=%u\n",stream_st.ok,stream_st.fail[0],stream_st.fail[1],
             stream_st.fail[2],stream_st.fail[3],stream_st.fail[4],stream_st.us_all,stream_st.late_min,stream_st.turns,(double)stream_score,(int)dual.phase,(int)dual.locked,(unsigned)dual.sfd_hits,clean_aq[0],clean_aq[2],clean_aq[3],
@@ -125,14 +127,14 @@ static void clean_poll(void) {
     if (!strcmp(l,"TXN?")) {     // short receive counters (the full status does not fit in one reply)
         ELRS_REPLY("TXS t=%lld valid=%u misses=%u fixed=%u fixtries=%u gain=%d rssi=%d resets=%u acks=%u tries=%u data=%u err=%u sync=%u reject=%u ratio=%d uplink=%u model=%d/%d rate=%d\n",
             (long long)esp_timer_get_time(),dual.valid,dual.misses,clean_fixed,clean_fix_tries,(int)gain_code,combo.rx.rssi,clean_resets,combo.data_acks,combo.attempts,
-            combo.data_sent[0]+combo.data_sent[1]+combo.data_sent[2],combo.errors,combo.rx.match_count,combo.rx.rejected_sync,combo.rx.denom,combo.rx.ul_count,
+            combo.data_sent,combo.errors,combo.rx.match_count,combo.rx.rejected_sync,combo.rx.denom,combo.rx.ul_count,
             combo.rx.model==255 ? -1 : combo.rx.model,elrs_model==255 ? -1 : elrs_model,rp->hz);
         return;
     }
     if (!strcmp(l,"TXT?")) {
         ELRS_REPLY("TXS t=%lld on=%d dual=%d ns=%d amp=%d backoff=%d taper=%d tries=%u err=%u last=%d data=%u acks=%u dualused=%u fallback=%u slack=%d valid=%u misses=%u fill=%d over=%d failat=%d sw=%d launch=%lld own=%d,%d now=%d,%d dyn=%d level=%d changes=%u resets=%u moved=%u restarts=%u avoid=%d lead=%d fix=%d fixtries=%u fixed=%u gain=%d\n",
             (long long)esp_timer_get_time(),tune.on,tune.dual,tune.ns,tune.amp,tune.backoff,tune.taper,combo.attempts,combo.errors,clean_last_status,
-            combo.data_sent[0]+combo.data_sent[1]+combo.data_sent[2],combo.data_acks,clean_dual_used,clean_fallback,clean_min_slack,dual.valid,dual.misses,clean_fill_max,clean_dac_over,clean_fail_at,clean_switch,(long long)clean_launch,
+            combo.data_sent,combo.data_acks,clean_dual_used,clean_fallback,clean_min_slack,dual.valid,dual.misses,clean_fill_max,clean_dac_over,clean_fail_at,clean_switch,(long long)clean_launch,
             clean_trim_own[0],clean_trim_own[1],clean_trim_now[0],clean_trim_now[1],clean_dyn,clean_amp,clean_changes,clean_resets,clean_moved,clean_restarts,clean_avoid,clean_lead,clean_fix,clean_fix_tries,clean_fixed,(int)gain_code);
         clean_switch=0;
         clean_fill_max=clean_dac_over=0; clean_fail_at=-1;

@@ -7,7 +7,7 @@
 #error "The bench target needs dual-core S3 SIMD burst mode without PSRAM"
 #endif
 #define WAVES ((uint32_t *)0x3fcb9400u)
-enum { NSAMP=1728, NSYM=43, PERIOD=40960, FRAME_US=3328 };
+enum { NSYM=43 };           // most symbols in a packet at 250 and 500 Hz
 static uint8_t plan[NSYM]; static unsigned plan_n;
 static void plan_packet(const uint8_t pkt[8]) {
     unsigned n=0;
@@ -15,28 +15,20 @@ static void plan_packet(const uint8_t pkt[8]) {
     plan[n++]=8; plan[n++]=16; plan[n++]=64; plan[n++]=64; plan[n++]=65; plan[n++]=1; plan[n++]=1;      // sync word, 2.25 down, 2 fixed
     plan_n=n+encode_li_any(pkt,plan+n,rp->sf,rp->cr);
 }
-_Static_assert(0x9400 + (3151 + NSAMP*2)*4 <= 0x10000, "bank 0 overrun");
 _Static_assert(0x5000 + ELRS_S1_BYTES <= 0x9400, "stage 1 overlap");
-_Static_assert(NSAMP <= IQ_WORDS && NSAMP % 4 == 0, "playback length");
 _Static_assert(CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ == 240, "clock");
 #include "s3_reply.h"
-
 #include "clean.h"
-static int slow_play(uint32_t first);
+static int slow_play(uint32_t first);         // slow_reply.h
 static bool reply_late=true, reply_now;       // reply between recording and filtering the packet before it (250 Hz); in that call now
 enum { LATE_SETUP=560, LATE_KEEP=1728 };       // us kept for the setup in that case; words of the recording that playback overwrites
 static int tx_setup, tx_setup_max, tx_back, tx_back_max;
 #define late_keep CLEAN_BANK1                  // the second half of a whole packet; not in use during a half recording and the reply
-static int combo_turnaround(int64_t launch, bool rf, int channel, int *elapsed) {
+// Radio to transmit, one packet at time `launch`, radio back to receive. 0: sent.
+static int combo_turnaround(int64_t launch, bool rf, int channel) {
     int64_t now=esp_timer_get_time();
-    if (ELRS_SERIAL_PENDING()) {
-        COMBO_LOG("TURN pending now=%lld launch=%lld\n",(long long)now,(long long)launch);
-        return -10;
-    }
-    if (now > launch-100) {
-        COMBO_LOG("TURN late now=%lld launch=%lld left=%lld\n",(long long)now,(long long)launch,(long long)(launch-now));
-        return -11;
-    }
+    if (ELRS_SERIAL_PENDING()) return -10;
+    if (now > launch-100) return -11;
     uint32_t started=esp_cpu_get_cycle_count();
     combo_radio_state_t saved = {0};
     if (rf) {
@@ -47,7 +39,6 @@ static int combo_turnaround(int64_t launch, bool rf, int channel, int *elapsed) 
     now=esp_timer_get_time();
     if (ELRS_SERIAL_PENDING() || now > launch-60) {
         if (rf) combo_radio_stop(&saved);
-        COMBO_LOG("TURN setup_late left=%lld\n",(long long)(launch-now));
         return -4;
     }
     if (launch-now > 500) elrs_wait_until(launch-500);
@@ -60,7 +51,6 @@ static int combo_turnaround(int64_t launch, bool rf, int channel, int *elapsed) 
     if (remaining<50 || remaining>600 || ELRS_SERIAL_PENDING()) {
         portENABLE_INTERRUPTS();
         if (rf) combo_radio_stop(&saved);
-        COMBO_LOG("TURN window remaining=%lld\n",(long long)remaining);
         return -5;
     }
     uint32_t first=esp_cpu_get_cycle_count()+(uint32_t)remaining*240;
@@ -83,6 +73,5 @@ static int combo_turnaround(int64_t launch, bool rf, int channel, int *elapsed) 
         tx_back=(esp_cpu_get_cycle_count()-played)/240; if (tx_back>tx_back_max) tx_back_max=tx_back;
         if (!gain_applied && !result) result=-9;
     }
-    *elapsed=(esp_cpu_get_cycle_count()-started)/240;
     return result;
 }

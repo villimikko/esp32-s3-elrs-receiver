@@ -73,5 +73,5 @@ static void combo_link_start(void) {
     elrs_dual_run(0xFFFFFFFFu,uid,250,false);
     combo.active=false;
     ELRS_REPLY("STATS attempts=%u errors=%u resumed=%u\n",combo.attempts,combo.errors,combo.resumed);
-    ELRS_REPLY("LINKDBG data_sent=%u,%u,%u acks=%u\n",combo.data_sent[0],combo.data_sent[1],combo.data_sent[2],combo.data_acks);
+    ELRS_REPLY("LINKDBG data_sent=%u acks=%u\n",combo.data_sent,combo.data_acks);
 }
