@@ -2,13 +2,14 @@
 
 Bare ESP32-S3 and classic ESP32 chips working as **ExpressLRS 2.4 GHz receivers, with no LoRa chip**. They decode stock ELRS 4.0
 control packets (250 and 500 Hz) from raw samples of the chip's own Wi-Fi radio, follow the frequency hopping, and can **send
-telemetry replies back** that a stock ELRS radio accepts. A receive-only demo does the same decoding on an **ESP8266**.
+telemetry replies back** that a stock ELRS radio accepts. Receive-only demos do the same decoding on an **ESP32-C3** and an **ESP8266**.
 
-| 250 Hz, stock RadioMaster Boxer in the same room | Control packets/s (234 sent) | Telemetry |
-|---|---:|---|
-| ESP32-S3 | 234 while replying | yes, also at 500 Hz |
-| Classic ESP32 | 234 while replying | yes, also at 500 Hz |
-| ESP8266 | 234 | receive only, 250 Hz only |
+| Control packets/s from a stock RadioMaster Boxer | 250 Hz (234 sent) | 500 Hz (469 sent) | Telemetry |
+|---|---:|---:|---|
+| ESP32-S3, same room | 234 | 430 (468 when only listening) | yes |
+| Classic ESP32, same room | 234 | 435 | yes |
+| ESP32-C3, one floor away | 227 | 463 | receive only |
+| ESP8266, same room | 234 | not supported | receive only |
 
 Experimental bench firmware, not a flight or vehicle receiver. Not affiliated with ExpressLRS. Read
 [Safety and law](#safety-and-law) first.
@@ -48,7 +49,7 @@ Other chips:
   | Rate, telemetry ratio | Uplink packets/s while replying | Data replies acknowledged |
   |---|---:|---:|
   | 250 Hz, 1:16 | 234 of 234 sent | 419 of 426 (72 seconds) |
-  | 500 Hz, 1:16 | about 400 of 469 sent | 243 of 252 (first minute) |
+  | 500 Hz, 1:16 | 435 of 469 sent | 420 of 433 (one minute, no failed replies) |
 
   It finds the rate (250 or 500 Hz) by itself, follows the telemetry ratio and confirms uplink data, so the radio's ELRS Lua
   script works normally. Model Match (`MODEL n`) is written but not tested on the classic.
@@ -57,8 +58,12 @@ Other chips:
   about 13959 packets from the same Boxer (250 Hz), with no bad CRC. A measuring unit in its radio adds up samples in hardware, which
   leaves 1.25 MS/s to process; an integer decoder needs 1.9 of the 4 ms per packet. It reads only the 64 data bits, not the error
   correction, and interrupts are off while it follows the link: a demonstration, not a usable receiver. Weak signals are not tested.
-- **ESP32-C3:** received about 40 packets/s with our early, general decoder. That is not the chip's limit: it was not optimised further. It sent complete ELRS-format test packets that
-  decoded correctly from raw S3 recordings, but it has not answered a real transmitter.
+- **ESP32-C3** ([firmware-c3](firmware-c3)), one RISC-V core at 160 MHz without floating point: **receives only**. One minute each from the
+  same Boxer, one floor away: 227 of 234 packets/s at 250 Hz and 463 of 469 at 500 Hz. It uses the same kind of integer decoder as
+  the ESP8266 (data symbols only), and repairs some packets by trying the second-best value of the least certain symbols. Reusing
+  each channel's PLL capacitor code cut a hop from 0.6 to 0.07 ms, which 500 Hz needs. Interrupts are off while it runs: also a
+  demonstration. An earlier test build sent ELRS-format test packets that decoded correctly from S3 recordings; it never answered a real
+  transmitter, and that code is not included.
 
 ## How it works
 
@@ -100,6 +105,16 @@ idf.py -C firmware-classic -p /dev/ttyUSB0 flash
 
 Without a stored binding it opens a Wi-Fi setup page (network `ELRS-SDR-…`, password `expresslrs`, http://192.168.4.1). `BIND`,
 `TXON` and `TXOFF` work as above; status is `TXN?`. `python3 tools/classic.py "CMD"` sends commands.
+
+**ESP32-C3** (receive-only demo, its own USB port):
+
+```
+idf.py -C firmware-c3 set-target esp32c3 build
+idf.py -C firmware-c3 -p /dev/ttyACM0 flash
+```
+
+`BIND <your binding phrase>` stores the binding. `LINK 60 250` or `LINK 60 500` listens for 60 seconds at that rate and then prints the
+packet counts; it does not find the rate by itself.
 
 **ESP8266** (receive-only demo, 4 MB flash, USB serial at 921600 baud). Needs the Arduino ESP8266 core 3.1.2; arduino-cli example:
 
@@ -145,9 +160,9 @@ reports an error if it is off.
 ## How this was made
 
 A hobby project developed with AI help. **Claude Opus 5.5** (Anthropic, Claude Code) wrote most of the code and ran
-the bench tests; **Opus 5.6** did the classic ESP32 link, 500 Hz, the ESP8266 receiver and the C3 transmit test. Reviews came from **GPT-6.3 Astra** (OpenAI), **Gemini 4 Neon** (Google), **DeepSeek V4 Pro** and
+the bench tests; **Opus 5.6** did the classic ESP32 link, 500 Hz, the ESP8266 and C3 receivers and the C3 transmit test. Reviews came from **GPT-6.3 Astra** (OpenAI), **Gemini 4 Neon** (Google), **DeepSeek V4 Pro** and
 **DeepSeek Flash 4.1 (1214)**. Disputed points were settled by measurement.
 
 ## License
 
-GPL-3.0, see [LICENSE](LICENSE), [firmware/NOTICE](firmware/NOTICE) and [firmware-esp8266/NOTICE](firmware-esp8266/NOTICE). esp-dsp keeps its Apache-2.0 license.
+GPL-3.0, see [LICENSE](LICENSE), the NOTICE file in each firmware folder, such as [firmware/NOTICE](firmware/NOTICE) and [firmware-esp8266/NOTICE](firmware-esp8266/NOTICE). esp-dsp keeps its Apache-2.0 license.

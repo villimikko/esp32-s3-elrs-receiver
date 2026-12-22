@@ -469,7 +469,7 @@ static float dual_offs[16]; static int dual_nch;
 #define P ((float)rp->us)
 #define R250_AIM_US (rp->aim)   /* capture start after SFD start: 2.25 SFD + 0.5 symbol (78.77 us) */
 #define R250_TFIX   (rp->tfix)    /* expected first fixed upchirp index at that aim (1.625 MS/s) */
-#define R250_WIN_NARROW 24   /* +-15 us first-pass timing window */
+#define R250_WIN_NARROW (rp->narrow)   /* +-15 us first-pass timing window */
 #define ELRS_RING_LEAD_US 150 /* ring capture starts this long before the predicted SFD */
 #ifndef ELRS_PLAN_MARGIN_US
 #define ELRS_PLAN_MARGIN_US 150   /* earliest slot = now + this (retune + wait setup); was 400 */

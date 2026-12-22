@@ -1,0 +1,18 @@
+firmware-c3: notices
+====================
+
+Receive-only ESP-IDF project for the ESP32-C3. Modified version of ESP-SDR, https://github.com/ESPARGOS/esp-sdr, commit
+3ab3b65 (GPL-3.0-or-later; ESP-SDR contributors). Modified by villimikko, December 2026. Distributed under GPL-3.0 (../LICENSE).
+
+Changes made (December 2026):
+- Only the ESP32-C3 target is kept.
+- main/targets/esp32c3/c3link.h: ExpressLRS receive loop, quick PLL tuning, serial commands. The capture registers are those of
+  ESP-SDR's receiver.c.
+- main/targets/esp32c3/c3lora.h, c3_tables.h, tools/gen_tables.py: integer LoRa decoder, written for this project.
+- main/targets/esp32c3/elrs_setup.h: binding phrase storage. sdkconfig.defaults.esp32c3: watchdogs off, because interrupts are off
+  while the receiver runs.
+
+References:
+- ExpressLRS 4.0.0, https://github.com/ExpressLRS/ExpressLRS (GPL-3.0): hop sequence, CRC, packet layout, binding UID.
+- The PLL functions were taken from Espressif's PHY library and ROM.
+- esp-dsp (Apache-2.0) is used from ../firmware/components.
