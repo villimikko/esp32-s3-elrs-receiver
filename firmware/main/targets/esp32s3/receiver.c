@@ -1,5 +1,3 @@
-#define COMBO_RF_ONCE 1
-#define COMBO_RF_LINK 1
 /* ESP32-S3 burst SDR over native USB Serial/JTAG and UART0. */
 #include <inttypes.h>
 #include <stdbool.h>
@@ -617,24 +615,6 @@ static void handle_command(char *line) {
 #endif
     else
         reply("ERR command\n");
-}
-
-#define ELRS_AUTO_GAIN_S3 63
-/* Standalone receive mode at boot (as on the classic ESP32): stored binding, 250 Hz, hop-following. */
-static void elrs_autorun(void) {
-    if (elrs_skip_auto == ELRS_SKIP_MAGIC) { elrs_skip_auto = 0; return; }
-    uint8_t u[6];
-    if (!elrs_uid_load(u)) {
-        ELRS_REPLY("AUTO no binding stored: restarting into Wi-Fi setup\n");
-        elrs_set_setup_flag(1); vTaskDelay(20); esp_restart();
-    }
-    char g[24]; snprintf(g, sizeof g, "GAIN MANUAL %u", ELRS_AUTO_GAIN_S3);
-    handle_command(g);
-    char f[16] = "FREQ 2440"; handle_command(f);
-    unsigned uid = ((unsigned)u[2] << 24) | ((unsigned)u[3] << 16) | ((unsigned)u[4] << 8) | u[5];
-    ELRS_REPLY("AUTO receiving 250 Hz hop mode (send any byte to stop)\n");
-    elrs_req_hop = true;
-    elrs_dual_run(0xFFFFFFFFu, uid, 250, true);
 }
 
 void app_main(void) {

@@ -85,7 +85,6 @@ static void IRAM_ATTR clean_fill_fast(uint32_t *d, unsigned code, unsigned len) 
     for (int k=0; k<SF5_TAPER; k++) { d[k]=clean_edge[0][k]; d[len-1-k]=clean_edge[1][k]; }
     __asm__ volatile("memw" ::: "memory");
 }
-#ifdef COMBO_RF_ONCE
 static inline void IRAM_ATTR clean_dac_start(unsigned len) {
     REG_WRITE(COMBO_DAC_REG,len-1);
     REG_WRITE(COMBO_DAC_REG,BIT(31)|(len-1));
@@ -97,10 +96,8 @@ static int IRAM_ATTR clean_dac_wait(uint32_t start, unsigned len) {
     REG_WRITE(COMBO_DAC_REG,0);
     return esp_cpu_get_cycle_count()-start < len*5 ? -3 : 0;
 }
-#endif
 
 static __attribute__((noinline)) int IRAM_ATTR combo_play(uint32_t first, bool rf) {     // noinline: inlined, it would run from flash
-#ifdef COMBO_RF_ONCE
     if (!rf) return -8;
     const bool dual=tune.dual && clean_dual_ok && rp->sf==6;
     const unsigned period=640u<<rp->sf, ns=rp->sf==5 ? 816 : tune.dual && !dual && tune.ns>1728 ? 1728 : tune.ns;     // SF5: same share of the symbol
@@ -143,7 +140,4 @@ static __attribute__((noinline)) int IRAM_ATTR combo_play(uint32_t first, bool r
     }
     while ((int32_t)(esp_cpu_get_cycle_count()-first)<(int)((quarters*period*6u+26)/52)) {}
     return 0;
-#else
-    return -8;
-#endif
 }

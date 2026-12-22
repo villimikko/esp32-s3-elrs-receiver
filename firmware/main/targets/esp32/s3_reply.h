@@ -79,20 +79,6 @@ static bool combo_radio_start(const combo_radio_state_t *s, int channel) {
     return locked;
 }
 
-static int IRAM_ATTR combo_dac_once(uint32_t target) {
-    // Loop bit 19 remains clear. Bound each wait, including stale completion.
-    REG_WRITE(COMBO_DAC_REG,NSAMP-1);
-    REG_WRITE(COMBO_DAC_REG,BIT(31)|(NSAMP-1));
-    __asm__ volatile("memw" ::: "memory");
-    while (!(REG_READ(COMBO_DAC_REG)&BIT(18))) {
-        if (esp_cpu_get_cycle_count()-target>14400) return -2;
-    }
-    REG_WRITE(COMBO_DAC_REG,0);
-    uint32_t duration=esp_cpu_get_cycle_count()-target;
-    if (duration>14400) return -2;
-    return duration<9000 ? -3 : 0;
-}
-
 static int back_quick = 1;
 // phy_txtone_stop() without its return to the Wi-Fi channel, which would be a slow full retune.
 static void tx_tone_stop(void) {

@@ -11,7 +11,7 @@
 #define STREAM_Q  ((int16_t *)0x3fcb0000u)              // result, up to SLOW_MEM
 enum { STREAM_MAXQ=0xe400/4, STREAM_STEP=1000, STREAM_RING=512, STREAM_KEEP=64 };
 static struct { unsigned ok, fail[8]; int us_all, late_min, turns; } stream_st;
-static float stream_score; static int stream_dbg[6];
+static float stream_score;
 // Core 0 runs the first filter (16 -> 4 MS/s) into a small ring, core 1 the second (-> 1.625 MS/s) while the recording goes on, then it decodes.
 // The ring's first KEEP pairs are repeated behind its end, so the second filter always reads one piece.
 // Two recordings can be in the works: with the large ring core 0 records the next packet while core 1 is still busy with the last one.

@@ -99,11 +99,7 @@ static void record_frame(history_t *h, const uint8_t p[8], int32_t slot, int64_t
 // Count received uplinks in the previous 63 slots, including missed captures; our own reply slots are not expected.
 static bool prepare_stats(const history_t *h, int32_t slot, int64_t launch,
                           unsigned base, uint8_t pkt[8]) {
-#ifdef COMBO_RF_LINK
     if (!h->matched || !h->rc_count || !h->valid ||
-#else
-    if (!h->matched || h->armed || !h->rc_count || !h->valid ||
-#endif
         slot <= h->last_slot || h->last_slot < h->rc_slot ||
         h->sync_slot > h->last_slot || h->rc_slot < 0 ||
         !h->denom || (slot & (h->denom - 1)) || launch <= h->rc_time || launch - h->rc_time > (h->denom ? 32000 : 0) + (rp->slow ? 8*rp->us : 0) ||

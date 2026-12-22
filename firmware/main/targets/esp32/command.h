@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#ifdef COMBO_RF_ONCE
 // A challenge prevents a stale serial transcript from starting another run.
 // It is local operator confirmation, not authentication.
-#ifdef COMBO_RF_LINK
 #define COMBO_BENCH_TAG "BENCH LINK"
-#else
-#define COMBO_BENCH_TAG "BENCH ONCE"
-#endif
 static bool combo_confirm(const char *line, bool *rf) {
     static char expected[40];
     static int64_t expires;
@@ -31,13 +26,10 @@ static bool combo_confirm(const char *line, bool *rf) {
     }
     return false;
 }
-#endif
 
 static bool combo_command(const char *line) {
     bool rf=false;
-#ifdef COMBO_RF_ONCE
     if (combo_confirm(line,&rf) && !rf) return true;
-#endif
     if (!rf && strcmp(line,"CHECKRX")) return false;
     if (frequency_mhz!=2440 || s3_fofs || !gain_applied ||
         gain_mode!=GAIN_MANUAL || gain_code!=63) {
@@ -49,19 +41,11 @@ static bool combo_command(const char *line) {
     memset(&combo,0,sizeof combo);
     prep_chirps();
     combo.active=true; combo.u4=u[4]; combo.rf=rf;
-#ifdef COMBO_RF_LINK
     combo.deadline=0x7fffffffffffffffLL;
-#else
-    combo.deadline=esp_timer_get_time()+12000000;
-#endif
     elrs_req_ring=false;
     elrs_req_hop=true;
     unsigned uid=((unsigned)u[2]<<24)|((unsigned)u[3]<<16)|((unsigned)u[4]<<8)|u[5];
-#ifdef COMBO_RF_LINK
     elrs_dual_run(0xFFFFFFFFu,uid,250,false);
-#else
-    elrs_dual_run(6000,uid,250,false);
-#endif
     combo.active=false;
     ELRS_REPLY("STATS attempts=%u errors=%u resumed=%u\n",combo.attempts,combo.errors,combo.resumed);
     if (rf) {
@@ -75,7 +59,6 @@ static bool combo_command(const char *line) {
     return true;
 }
 
-#ifdef COMBO_RF_LINK
 static void combo_link_start(void) {
     uint8_t u[6];
     if (!elrs_uid_load(u)) return;
@@ -92,4 +75,3 @@ static void combo_link_start(void) {
     ELRS_REPLY("STATS attempts=%u errors=%u resumed=%u\n",combo.attempts,combo.errors,combo.resumed);
     ELRS_REPLY("LINKDBG data_sent=%u,%u,%u acks=%u\n",combo.data_sent[0],combo.data_sent[1],combo.data_sent[2],combo.data_acks);
 }
-#endif
