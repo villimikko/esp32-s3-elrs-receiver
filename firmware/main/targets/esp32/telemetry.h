@@ -37,6 +37,7 @@ typedef struct {
     uint64_t valid;
     int64_t rc_time, sync_time;
     int rssi, snr_q4, latency;
+    uint32_t rssi_ms;            // time of the last usable RSSI
     bool matched, armed;
     uint8_t dl_ack;
     uint8_t denom;            // telemetry ratio 1:denom from the last SYNC packet, 0 = telemetry off
@@ -65,6 +66,9 @@ static void uplink_data(history_t *h, unsigned index) {
 
 static uint32_t clean_pos[17];          // packets received per position in the telemetry cycle (ratios up to 1:16), [16] = SYNC cycles
 
+#define RSSI_SETTLE_MS 55
+#define RSSI_BREAK_MS 2000               // no usable RSSI for this long: stop replying until there is one
+static volatile uint32_t reply_ms, reply_before;       // times of our last two replies (1.024 ms units)
 static void record_frame(history_t *h, const uint8_t p[8], int32_t slot, int64_t stamp,
                          unsigned base, uint8_t uid4, uint8_t uid5, int expected_index,
                          int rssi, int snr_q4, int latency) {
@@ -90,7 +94,12 @@ static void record_frame(history_t *h, const uint8_t p[8], int32_t slot, int64_t
     h->armed = (p[6] & 128) != 0;
     if (h->armed) h->armed_count++;
     h->rc_slot = slot; h->rc_time = stamp; h->rc_count++;
-    h->rssi = rssi > -25 ? -25 : rssi; h->snr_q4 = snr_q4 > 127 ? 127 : snr_q4; h->latency = latency;
+    // After sending, the chip's RSSI meter shows about 37 dB too little for up to 50 ms (the received samples stay as strong as before),
+    // after many replies in a row for longer: skip those readings.
+    const uint32_t ms = (uint32_t)(stamp >> 10);
+    const uint32_t since = (int32_t)(ms - reply_ms) >= 0 ? ms - reply_ms : ms - reply_before;       // a packet from before the last reply may be decoded after it
+    if (since > (ms - h->rssi_ms > RSSI_BREAK_MS ? 2 * RSSI_SETTLE_MS : RSSI_SETTLE_MS)) { h->rssi = rssi > -25 ? -25 : rssi; h->snr_q4 = snr_q4 > 127 ? 127 : snr_q4; h->rssi_ms = ms; }
+    h->latency = latency;
     h->dl_ack = (p[6] >> 6) & 1;   // TX stubborn ack bit for downlink data
     h->dl_ack_valid = true;
 }

@@ -3,6 +3,7 @@
 #include "telemetry.h"
 #include "esp_system.h"
 #include "turnaround.h"
+static int flrc_lead = 1900, flrc_early = 500;       // us before an FLRC reply: samples and radio setup; extra time for the planning
 static int slow_lead(void); static bool slow_prepare(const uint8_t pkt[8], int32_t slot);        // slow_reply.h
 static struct {
     bool active, rf, inhibited;
@@ -59,6 +60,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     }
     if (combo.rf && combo.inhibited) return false;
     if (combo.after) return false;
+    if (combo.rx.rssi && (uint32_t)(now>>10)-combo.rx.rssi_ms>RSSI_BREAK_MS) return false;      // frequent replies: a short break every 2 s for a usable RSSI
     const int denom=combo.rx.denom;
     if (!denom || now-combo.last_plan<denom*rp->us*3/4) return false;
     int32_t slot=(nref+(int32_t)((now-ref)/rp->us)+denom)&~(denom-1);
@@ -69,7 +71,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     const bool late=reply_late && tx_quick && rp->code==27 && !tune.dual;
     if (late!=reply_now) return false;
     const int lead=rp->slow ? slow_lead() : reply_now ? LATE_SETUP : tx_quick && rp->hz==500 ? 700 : clean_lead;
-    const int earliest=reply_now ? 4000 : rp->code!=27 ? rp->launch+lead+(rp->slow==2 ? 1500 : 500)+rp->us : tune.dual ? clean_plan_dual : clean_plan;
+    const int earliest=reply_now ? 4000 : rp->code!=27 ? rp->launch+lead+(rp->slow==2 ? flrc_early : 500)+rp->us : tune.dual ? clean_plan_dual : clean_plan;
     if (sfd-now>earliest || sfd-now<rp->launch+lead+(reply_now ? 0 : 100)) return false;      // must leave time for the radio setup
     history_t snap;
     bool blocked;
@@ -145,6 +147,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     combo.planned++;
     combo.attempts++;
     int status=combo_turnaround(updated+clean_shift,combo.rf,ch);
+    if (combo.rf) { reply_before=reply_ms; reply_ms=(uint32_t)(esp_timer_get_time()>>10); }
     clean_last_status=status;
     clean_launch=launch;
     clean_power_apply();

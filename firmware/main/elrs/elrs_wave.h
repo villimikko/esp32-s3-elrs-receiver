@@ -57,7 +57,7 @@ static void wave_flrc_bits(const uint8_t p[11], uint32_t sync, uint8_t r[FLRC_AI
     for (int k = 0; k < 241; k++) r[FLRC_LEAD_BITS + k] = (uint8_t)((k & 1) ^ b[k] ^ (k ? b[k - 1] : 1) ^ 1);
 }
 // MSK, 162.5 kHz up or down, edges rounded like a Gaussian filter with BT = 1. Returns the number of samples (16369).
-static int WAVE_ATTR wave_flrc(uint32_t *d, const uint8_t r[FLRC_AIR_BITS], float shift_hz, const uint32_t *tab) {
+__attribute__((optimize("O3"))) static int WAVE_ATTR wave_flrc(uint32_t *d, const uint8_t r[FLRC_AIR_BITS], float shift_hz, const uint32_t *tab) {
     enum { STEPS = 8 };                                                     // per half bit with an edge
     const float dev = 162500 * (4294967296.0f / 40e6f), mid = shift_hz * (4294967296.0f / 40e6f); uint32_t ph = 0, inc[2][STEPS]; uint32_t *o = d;
     for (int k = 0; k < STEPS; k++) {                                       // from the middle of an edge outwards
@@ -70,8 +70,9 @@ static int WAVE_ATTR wave_flrc(uint32_t *d, const uint8_t r[FLRC_AIR_BITS], floa
             const uint32_t f = flat[v]; int n = len;
             for (; n >= 4; n -= 4, o += 4) { o[0] = tab[ph >> 23]; ph += f; o[1] = tab[ph >> 23]; ph += f; o[2] = tab[ph >> 23]; ph += f; o[3] = tab[ph >> 23]; ph += f; }
             while (n--) { *o++ = tab[ph >> 23]; ph += f; }
-        } else for (int s = 0, at = 0; s < STEPS; s++) {
-            const uint32_t f = inc[v][k & 1 ? STEPS - 1 - s : s]; const int e = len * (s + 1) / STEPS; for (; at < e; at++) { *o++ = tab[ph >> 23]; ph += f; }
+        } else for (int s = 0; s < STEPS; s++) {                            // 3 or 4 samples per step
+            const uint32_t f = inc[v][k & 1 ? STEPS - 1 - s : s]; const int n = len * (s + 1) / STEPS - len * s / STEPS;
+            o[0] = tab[ph >> 23]; ph += f; o[1] = tab[ph >> 23]; ph += f; o[2] = tab[ph >> 23]; ph += f; if (n > 3) { o[3] = tab[ph >> 23]; ph += f; } o += n;
         }
     }
     return (int)(o - d);

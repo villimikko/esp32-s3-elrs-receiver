@@ -8,7 +8,7 @@ enum { SLOW_NS5=800, SLOW_NS7=4400, SLOW_NS8=9600, SLOW_TAPER=64, WAVE_BANK=1638
 #define WAVE_TAB (rp->slow==2 ? (uint32_t *)SLOW_MEM : CLEAN_BANK1+WAVE_BANK-WAVE_TURN)       // an FLRC packet fills the whole bank
 static int16_t slow_codes[WAVE_CODES]; static int slow_len; static int slow_prep_us, slow_copy_max;
 static volatile uint32_t flrc_key; static volatile bool flrc_key_ok; static volatile float flrc_shift;    // CRC-24 of zeros and the sender's carrier offset, from received packets
-static int slow_lead(void) { return rp->slow==2 ? 2900 : rp->sf==8 ? 3500 : rp->sf==5 ? 2200 : 3000; }     // us before the reply: samples and radio setup
+static int slow_lead(void) { return rp->slow==2 ? flrc_lead : rp->sf==8 ? 3500 : rp->sf==5 ? 2200 : 3000; }     // us before the reply: samples and radio setup
 static void slow_learn(const flrc_out_t *f) {                            // core 1, after a valid packet
     flrc_key=flrc_crc24(f->p,8,0)^((uint32_t)f->p[8]<<16|f->p[9]<<8|f->p[10]); flrc_key_ok=true;
     const float c=f->cfo>0 ? f->cfo-325000 : f->cfo;                     // the measurement repeats every 325 kHz; transmitters are around -150
@@ -25,12 +25,18 @@ static void slow_full(const uint8_t q[8], int32_t slot, uint8_t p[13]) {
     else memcpy(p+1,q+2,4);                                               // link statistics
     const uint16_t c=slow_crc16(p,11,(uint16_t)(dual.base16^(unsigned)(slot&255))); p[11]=(uint8_t)c; p[12]=(uint8_t)(c>>8);
 }
+static unsigned turn_made;
+static uint32_t turn_check(const uint32_t *t) { uint32_t s=1; for (int k=0; k<WAVE_TURN; k++) s=(s<<5|s>>27)^t[k]; return s ? s : 1; }
 static bool slow_prepare(const uint8_t pkt[8], int32_t slot) {
     const int64_t t=esp_timer_get_time();
     clean_amp=tune.amp;
     const int taper=rp->sf==5 ? 40 : SLOW_TAPER;
     for (int k=0; k<taper; k++) clean_win[k]=lrintf(256*(.5f-.5f*cosf((float)M_PI*(k+.5f)/taper)));
-    wave_turn(WAVE_TAB,clean_amp,tune.mi*1e-4f,tune.mq*1e-4f,tune.di*.01f,tune.dq*.01f);
+    // The circle table takes 0.6 ms and is the same every time: make it again only if its settings or its contents have changed.
+    static uint32_t turn_sum; static int turn_of[6]; const int of[6]={clean_amp,tune.mi,tune.mq,tune.di,tune.dq,rp->slow}; uint32_t *const tab=WAVE_TAB;
+    if (!turn_sum || memcmp(of,turn_of,sizeof of) || turn_check(tab)!=turn_sum) {
+        wave_turn(tab,clean_amp,tune.mi*1e-4f,tune.mq*1e-4f,tune.di*.01f,tune.dq*.01f); turn_sum=turn_check(tab); memcpy(turn_of,of,sizeof of); turn_made++;
+    }
     if (rp->slow==2) {
         if (!flrc_key_ok) return false;
         uint8_t p[11], r[FLRC_AIR_BITS]; memcpy(p,pkt,8); const uint32_t c=flrc_crc24(p,8,0)^flrc_key; p[8]=c>>16; p[9]=c>>8; p[10]=c;
@@ -105,8 +111,8 @@ static __attribute__((noinline)) int IRAM_ATTR slow_play(uint32_t first) {
     return 0;
 }
 static int slow_text(char *h, int n) {
-    const int r=snprintf(h,n,"TXS slow prep=%dus copy=%dus slack=%dus setup=%d/%dus shift=%.0fkHz key=%d attempts=%u planned=%u err=%u last=%d acks=%u unlocked=%u\n",
-        slow_prep_us,slow_copy_max,clean_min_slack/240,tx_setup,tx_setup_max,
+    const int r=snprintf(h,n,"TXS slow tables=%u prep=%dus copy=%dus slack=%dus setup=%d/%dus shift=%.0fkHz key=%d attempts=%u planned=%u err=%u last=%d acks=%u unlocked=%u\n",
+        turn_made,slow_prep_us,slow_copy_max,clean_min_slack/240,tx_setup,tx_setup_max,
         (double)(flrc_shift*1e-3f),(int)flrc_key_ok,combo.attempts,combo.planned,combo.errors,clean_last_status,combo.data_acks,tx_unlocked);
     clean_min_slack=1<<30; return r;
 }
