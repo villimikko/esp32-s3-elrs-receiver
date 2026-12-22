@@ -1,12 +1,13 @@
 firmware-esp8266: notices
 =========================
 
-Receive-only ExpressLRS demo for the ESP8266EX, written December 2026 by villimikko with AI help (see ../README.md).
+ExpressLRS demo (receiver and telemetry replies) for the ESP8266EX, written December 2026 by villimikko with AI help (see ../README.md).
 GPL-3.0-or-later (see ../LICENSE).
 
 - The IQ estimator registers, frequency setting and receive gain calls come from ESP-AnalogRadio,
   https://github.com/kaboom748/ESP-AnalogRadio (GPL-3.0), and from ESP8266_2.4GHz_SSB_TRX,
   https://github.com/SP8ESA/ESP8266_2.4GHz_SSB_TRX (MIT, text below).
+- reply.h: the transmit path (tone generator, gain stages) follows the same two projects. telemetry.h, rates.h: shared with ../firmware-classic.
 - The hop sequence, CRC, packet layout and binding-phrase UID follow ExpressLRS 4.0.0,
   https://github.com/ExpressLRS/ExpressLRS (GPL-3.0).
 - lora8266.h and gen_tables.py (integer LoRa decoder) were written for this project.

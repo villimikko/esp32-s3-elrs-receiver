@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Demo: a bare ESP8266EX receives ExpressLRS 2.4 GHz packets (250 Hz) from raw samples of its own Wi-Fi radio. Receive only: there
-// is no transmit code in this file. While it follows the link, interrupts are off, so it is a demonstration and not a usable receiver.
+// A bare ESP8266EX as a two-way ExpressLRS 2.4 GHz link (250 Hz): raw samples in, chirps from the tone generator out (reply.h; off at boot).
+// While it follows the link, interrupts are off, so it is a demonstration and not a usable receiver.
 // The IQ estimator registers (0x6000057C, 0x600005DC, 0x600005E0), tuning and gain calls come from ESP-AnalogRadio
 // (kaboom748, GPL-3.0) and ESP8266_2.4GHz_SSB_TRX (SP8ESA, MIT). The hop sequence and CRC seed follow ExpressLRS 4.0 (GPL-3.0).
 // Commands, 921600 baud: BIND <binding phrase> | UID <12 hex digits> | BIND - (forget) | RUN [seconds] [threshold] | G rf vga (gain) | ?
@@ -70,10 +70,20 @@ static uint8_t seq[240]; static int seed = -1;           // this link's hop sequ
 static bool good(const lora_pkt_t *o) { const int x = o->init ^ seed; return seed >= 0 && ((o->p[0] & 3) == 2 ? x == 0 : (x & 0x3f00) == 0); }
 static uint32_t record_at(uint32_t t0, int n) { rec_at = t0; record(n, 0, 5); return cyc(); }     // same loop, so the same 128 cycles per sample
 static void hop(int ch) { set_rf_freq_offset(chip6_phy_init_ctrl[1], 2400 + ch, 410); }      // ELRS: 2400.4 + ch MHz
-static uint8_t last_rc[8];
+#include "reply.h"
+static uint8_t last_rc[8]; static int64_t now_us;
 static struct { uint32_t tests, slots, tried, valid, sync, badcrc, nofix, other, late, locks, lost, hop_max, dec_max, dec_sum, acq, err_sum; int cfo, per, err_mean; } F;
 #define HOME 50
 #define SLOT 640000                                     // 4 ms in CPU cycles
+// Packet history for the replies. Signal numbers are rough and not calibrated; measured for one packet in 16 to save time.
+static void note(const uint8_t *p, int n, int idx) {
+    static int rssi = -60, snr = 20;
+    if (T.mode && (n & 15) == 14) {
+        uint32_t s = 0; for (int i = 0; i < 128; i++) { const int32_t w = (int32_t)buf[100 + 8 * i], a = w >> 16, b = (int16_t)w; s += (uint32_t)(a * a + b * b) >> 7; }
+        int l = 31 - __builtin_clz(s | 1); rssi = -120 + 3 * l + (l && (s >> (l - 1) & 1)); if (rssi > -26) rssi = -26;
+    }
+    record_frame(&H, p, n, now_us, (unsigned)seed, uid4, uid5, idx, rssi, snr, 0);
+}
 static void follow(int seconds, int thr) {
     const int NREC = 1350, LEAD = 30; memset(&F, 0, sizeof F); bool locked = false; prep(8);
     const uint32_t ps = xt_rsil(15); uint32_t used = 0, mark = cyc();     // 32-bit cycle counter: add it up in pieces, in units of 1024 cycles
@@ -95,18 +105,22 @@ static void follow(int seconds, int thr) {
             for (;;) {
                 // next slot that can still be reached
                 const uint32_t start_off = (uint32_t)(9 * SYM / 4 * 128 / 13) - LEAD * 128;
-                do { t += perf >> 6; n++; if ((n & 3) == 0) idx = (idx + 1) % 240; F.slots += locked; if (locked && (int32_t)(t + start_off - cyc()) < 24000) F.late++; } while ((int32_t)(t + start_off - cyc()) < 24000);
+                do { t += perf >> 6; n++; if ((n & 3) == 0) idx = (idx + 1) % 240; F.slots += locked; if (locked && !ours(n) && (int32_t)(t + start_off - cyc()) < 6000) F.late++; } while ((int32_t)(t + start_off - cyc()) < 6000);
                 TICK(); if (used >= total) break;
                 if (seq[idx] != cur) { cur = seq[idx]; const uint32_t c = cyc(); hop(cur); const uint32_t d = cyc() - c; if (d > F.hop_max) F.hop_max = d; }
-                if ((int32_t)(t + start_off - cyc()) < 0) { F.late += locked; continue; }
-                const uint32_t c = record_at(t + start_off, NREC); L_buf = buf; L_n = NREC; int fr = 0; F.tried += locked;
+                const int32_t room = (int32_t)(t + start_off - cyc()); if (room < 0) { F.late += locked; continue; }
+                now_us = (int64_t)used * 32 / 5; bool re = false;
+                if (locked && ours(n + 1)) { const uint32_t c = cyc(); re = reply_plan(n + 1, now_us); if (re && T.mark && seq[(idx + 1) % 240] >= 33 && seq[(idx + 1) % 240] <= 46) USF(0) = '!'; const uint32_t d = cyc() - c; if (d > T.plan_max) T.plan_max = d; if ((int32_t)(t + start_off - cyc()) < 0) { F.late++; continue; } }
+                uint32_t c = record_at(t + start_off, NREC);
+                if (re) { cur = seq[(idx + 1) % 240]; turnaround(t + (perf >> 6) - (1732 - T.shift) * 160, cur); c = cyc(); }       // reply first, decode this packet afterwards
+                L_buf = buf; L_n = NREC; int fr = 0; F.tried += locked;
                 const bool ok = lora_track(LEAD * 13, c16, &o, &fr); const uint32_t d = cyc() - c; if (d > F.dec_max) F.dec_max = d; F.dec_sum += d / 160;
                 const int x = o.init ^ seed, want = n & 255; bool v = false;
                 if (!ok) F.nofix += locked;
                 else if (((o.p[0] & 3) != 2 && x == want) || ((o.p[0] & 3) == 2 && x == 0)) v = true;
                 else { F.badcrc += locked; if ((x & 0x3f00) == 0) F.other += locked; }
                 if (v) {
-                    got++; miss = 0; wv++; if (locked) { F.valid++; F.sync += (o.p[0] & 3) == 2; if ((o.p[0] & 3) == 0) memcpy(last_rc, o.p, 8); }
+                    got++; miss = 0; wv++; if (locked) { F.valid++; F.sync += (o.p[0] & 3) == 2; if ((o.p[0] & 3) == 0) memcpy(last_rc, o.p, 8); note(o.p, n, idx); }
                     int e = fr * 12; if (e > 300) e = 300; if (e < -300) e = -300;   // cycles: tone high = we are late
                     t -= e / 4; perf -= e / 4; F.err_sum += abs(e); F.err_mean += e;
                 } else miss++;
@@ -145,7 +159,7 @@ static void link_from_uid(const uint8_t *u) {
         r = (214013u * r + 2531011u) & 0x7fffffffu; const int j = i / 80 * 80 + (int)((r >> 16) % 79) + 1;
         const uint8_t t = seq[i]; seq[i] = seq[j]; seq[j] = t;
     }
-    seed = (((int)u[4] << 8 | u[5]) ^ 0x0400) & 0x3fff;
+    seed = (((int)u[4] << 8 | u[5]) ^ 0x0400) & 0x3fff; uid4 = u[4]; uid5 = u[5];
 }
 static int g_rf = 4, g_vga = 4;
 static void radio() { wifi_set_channel(7); delay(40); set_rf_freq_offset(chip6_phy_init_ctrl[1], 2442, -1638); gain(g_rf, g_vga); }     // right before listening: the Wi-Fi code changes the gain
@@ -160,7 +174,7 @@ void setup() {
     wifi_set_sleep_type(NONE_SLEEP_T); delay(100);          // no scan, no connection: the station has nothing to send
     buf = (uint32_t *)malloc(4 * MAXN); EEPROM.begin(16);
     if (EEPROM.read(0) == 0xE1) { uint8_t u[6]; for (int i = 0; i < 6; i++) u[i] = EEPROM.read(1 + i); link_from_uid(u); }
-    Serial.printf("\nREADY %s, %s\n", buf ? "ELRS 250 Hz receive demo" : "ERR no memory", seed >= 0 ? "bound: type RUN" : "not bound: type BIND <binding phrase>");
+    Serial.printf("\nREADY %s, %s\n", buf ? "ELRS 250 Hz two-way, transmit off" : "ERR no memory", seed >= 0 ? "bound: type RUN" : "not bound: type BIND <binding phrase>");
 }
 void loop() {
     static char l[160]; static unsigned n = 0;
@@ -173,10 +187,11 @@ void loop() {
         Serial.printf("UID %u,%u,%u,%u,%u,%u (compare with your radio's; keep it private)\n", h[0], h[1], h[2], h[3], h[4], h[5]);
     } else if (!strncmp(l, "UID ", 4) && strlen(l) == 16) {
         uint8_t u[6]; for (int i = 0; i < 6; i++) { const char h[3] = {l[4 + 2 * i], l[5 + 2 * i], 0}; u[i] = strtol(h, 0, 16); } store(u);
+    } else if (reply_command(l)) {
     } else if (!strncmp(l, "RUN", 3)) {
         sscanf(l + 3, "%d %d", &a, &b); if (seed < 0) Serial.printf("ERR not bound\n"); else { Serial.printf("listening for %d s\n", a = constrain(a, 1, 300)); Serial.flush(); radio();
             prep(8); const uint32_t ps = xt_rsil(15), t = record(4000, 0, 5); xt_wsr_ps(ps); const uint32_t c100 = t / 40;      // cycles per sample * 100
-            if (c100 < 12790 || c100 > 12810) Serial.printf("ERR %u.%02u cycles per sample, 128 needed: compiled differently?\n", c100 / 100, c100 % 100); else follow(a, b); }
+            if (c100 < 12790 || c100 > 12810) Serial.printf("ERR %u.%02u cycles per sample, 128 needed: compiled differently?\n", c100 / 100, c100 % 100); else { if (T.mode == 2) a = min(a, 60); radio(); reply_begin(); radio(); follow(a, b); if (T.mode) reply_report(); if (T.mode == 2) T.mode = 0; } }
     } else if (sscanf(l, "G %d %d", &a, &b) == 2 && a >= 0 && a <= 6 && b >= 0 && b <= 7) { g_rf = a; g_vga = b; Serial.printf("OK gain\n"); }
     else Serial.printf("%s | BIND <binding phrase>, UID <12 hex>, BIND -, RUN [seconds] [threshold], G rf vga\n", seed >= 0 ? "bound" : "not bound");
 }

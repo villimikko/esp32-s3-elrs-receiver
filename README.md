@@ -1,15 +1,15 @@
 # Bare ESP32 ExpressLRS receiver
 
-Bare ESP32-S3, classic ESP32 and ESP32-C3 chips working as **ExpressLRS 2.4 GHz receivers, with no LoRa chip**. They decode stock ELRS 4.0
+Bare ESP32-S3, classic ESP32, ESP32-C3 and even ESP8266 chips working as **ExpressLRS 2.4 GHz receivers, with no LoRa chip**. They decode stock ELRS 4.0
 control packets (250 and 500 Hz) from raw samples of the chip's own Wi-Fi radio, follow the frequency hopping, and can **send
-telemetry replies back** that a stock ELRS radio accepts. A receive-only demo does the same decoding on an **ESP8266**.
+telemetry replies back** that a stock ELRS radio accepts.
 
 | Control packets/s from a stock RadioMaster Boxer | 250 Hz (234 sent) | 500 Hz (469 sent) | Telemetry |
 |---|---:|---:|---|
 | ESP32-S3, same room | 234 | 430 (468 when only listening) | yes |
 | Classic ESP32, same room | 234 | 435 | yes |
 | ESP32-C3, one floor away | 233 | 463 (listening) | yes, at 250 Hz |
-| ESP8266, same room | 234 | not supported | receive only |
+| ESP8266, same room | 234 | not supported | yes, at 250 Hz |
 
 Experimental bench firmware, not a flight or vehicle receiver. Not affiliated with ExpressLRS. Read
 [Safety and law](#safety-and-law) first.
@@ -54,10 +54,14 @@ Other chips:
   It finds the rate (250 or 500 Hz) by itself, follows the telemetry ratio and confirms uplink data, so the radio's ELRS Lua
   script works normally. Model Match (`MODEL n`) is written but not tested on the classic.
   The classic sends demo telemetry: a moving battery voltage and a flight mode text.
-- **ESP8266EX** ([firmware-esp8266](firmware-esp8266)), one core at 160 MHz without floating point: **receives only**. In one minute it decoded 13958 of
+- **ESP8266EX** ([firmware-esp8266](firmware-esp8266)), one core at 160 MHz without floating point: **a two-way link at 250 Hz**. While
+  replying for one minute it received 234 packets/s, sent 890 of 891 planned replies, and the Boxer confirmed 324 of 344 data replies. Listening for one minute it decoded 13958 of
   about 13959 packets from the same Boxer (250 Hz), with no bad CRC. A measuring unit in its radio adds up samples in hardware, which
   leaves 1.25 MS/s to process; an integer decoder needs 1.9 of the 4 ms per packet. It reads only the 64 data bits, not the error
-  correction, and interrupts are off while it follows the link: a demonstration, not a usable receiver. Weak signals are not tested.
+  correction, and interrupts are off while it follows the link: a demonstration, not a usable receiver.
+  Replies come from the PHY's tone generator, stepped in software as on the classic ESP32, at the weakest setting. The Wi-Fi library leaves different
+  transmit gains behind, so the gain is set and read back before each reply. The correction that keeps the carrier leak low was measured on one board;
+  another board may leak more. Weak signals are not tested.
 - **ESP32-C3** ([firmware-c3](firmware-c3)), one RISC-V core at 160 MHz without floating point: receives at 250 and 500 Hz, and **answers at
   250 Hz**. Same Boxer, one floor away, one minute each: 233 of 234 packets/s at 250 Hz, also while replying (telemetry 1:16; 903 of 903
   replies sent, 328 of 350 data replies confirmed), and 463 of 469 at 500 Hz while listening. It uses the same kind of integer
@@ -118,7 +122,7 @@ idf.py -C firmware-c3 -p /dev/ttyACM0 flash
 packet counts; it does not find the rate by itself. `TXON` before `LINK` turns telemetry replies on (off at boot); 500 Hz replies are written
 but not tested on the air. A hardware watchdog restarts the chip if a reply hangs.
 
-**ESP8266** (receive-only demo, 4 MB flash, USB serial at 921600 baud). Needs the Arduino ESP8266 core 3.1.2; arduino-cli example:
+**ESP8266** (4 MB flash, USB serial at 921600 baud). Needs the Arduino ESP8266 core 3.1.2; arduino-cli example:
 
 ```
 arduino-cli compile -b esp8266:esp8266:generic:xtal=160,eesz=4M,ip=lm2f firmware-esp8266
@@ -126,7 +130,7 @@ arduino-cli upload  -b esp8266:esp8266:generic:xtal=160,eesz=4M,ip=lm2f -p /dev/
 ```
 
 `BIND <your binding phrase>` stores the binding, `RUN 60` listens for 60 seconds and prints the packet counts and the last stick
-positions, `BIND -` forgets the binding. The sampling speed depends on the compiled loop, so `RUN` checks it first and
+positions, `BIND -` forgets the binding. `TXON` before `RUN` turns telemetry replies on for that one run (at most 60 seconds). The sampling speed depends on the compiled loop, so `RUN` checks it first and
 reports an error if it is off.
 
 ## Safety and law
@@ -145,7 +149,7 @@ reports an error if it is off.
 - [LoRa-Long-Interleaver](https://github.com/lvttt/LoRa-Long-Interleaver) and [gr-lora_sdr](https://github.com/tapparelj/gr-lora_sdr): LoRa decoding references.
 - [esp32-iq-tx](https://github.com/whstudio123/esp32-iq-tx) and [esp32-sdr-trx](https://github.com/jochenhammes/esp32-sdr-trx/tree/research/iq-tx): S3 and C3 transmit setup and timing.
 - [esp32-classic-zigbee](https://github.com/Bezouro/esp32-classic-zigbee): stepping the classic ESP32's tone generator to modulate; our classic transmitter uses the same technique, as does [ESP-AnalogRadio](https://github.com/kaboom748/ESP-AnalogRadio).
-- [ESP-AnalogRadio](https://github.com/kaboom748/ESP-AnalogRadio) (GPL-3.0) and [ESP8266_2.4GHz_SSB_TRX](https://github.com/SP8ESA/ESP8266_2.4GHz_SSB_TRX) (MIT): raw samples, tuning and gain on the ESP8266.
+- [ESP-AnalogRadio](https://github.com/kaboom748/ESP-AnalogRadio) (GPL-3.0) and [ESP8266_2.4GHz_SSB_TRX](https://github.com/SP8ESA/ESP8266_2.4GHz_SSB_TRX) (MIT): raw samples, tuning, gain and tone transmit on the ESP8266.
 - [esp-dsp](https://github.com/espressif/esp-dsp) (Apache-2.0): included component.
 - Earlier LoRa without a LoRa chip: [LORA32](https://github.com/lozaning/LORA32) (LoRa-style messaging on the S3's
   Wi-Fi radio, own framing), [zsdr](https://github.com/cyber-murmel/zsdr) (ESP32-S3 talking both ways with an SX1280),
@@ -156,13 +160,13 @@ reports an error if it is off.
   independent ExpressLRS receiver on the S3's own radio (ELRS 3.3.1, 50 Hz, PWM outputs, no telemetry yet).
   [esp32-bare-lora](https://github.com/offcats/esp32-bare-lora) sends and receives LoRa-style frames between two S3 boards.
 - What we have not found elsewhere (searched 21 December 2026): telemetry replies from a bare ESP32 that a stock ELRS
-  transmitter accepts, ELRS at 250 Hz on these chips, and a two-way ELRS link on the classic ESP32 or the ESP32-C3. Corrections are welcome.
+  transmitter accepts, ELRS at 250 Hz on these chips, and a two-way ELRS link on the classic ESP32, the ESP32-C3 or the ESP8266. Corrections are welcome.
   See [firmware/NOTICE](firmware/NOTICE) for details.
 
 ## How this was made
 
 A hobby project developed with AI help. **Claude Opus 5.5** (Anthropic, Claude Code) wrote most of the code and ran
-the bench tests; **Opus 5.6** did the classic ESP32 link, 500 Hz, the ESP8266 receiver and the C3 link. Reviews came from **GPT-6.3 Astra** (OpenAI), **Gemini 4 Neon** (Google), **DeepSeek V4 Pro** and
+the bench tests; **Opus 5.6** did the classic ESP32 link, 500 Hz, the ESP8266 and C3 links. Reviews came from **GPT-6.3 Astra** (OpenAI), **Gemini 4 Neon** (Google), **DeepSeek V4 Pro** and
 **DeepSeek Flash 4.1 (1214)**. Disputed points were settled by measurement.
 
 ## License
