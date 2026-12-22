@@ -8,7 +8,7 @@ telemetry replies back** that a stock ELRS radio accepts. Receive-only demos do 
 |---|---:|---:|---|
 | ESP32-S3, same room | 234 | 430 (468 when only listening) | yes |
 | Classic ESP32, same room | 234 | 435 | yes |
-| ESP32-C3, one floor away | 227 | 463 | receive only |
+| ESP32-C3, one floor away | 233 | 463 | receive only |
 | ESP8266, same room | 234 | not supported | receive only |
 
 Experimental bench firmware, not a flight or vehicle receiver. Not affiliated with ExpressLRS. Read
@@ -59,7 +59,7 @@ Other chips:
   leaves 1.25 MS/s to process; an integer decoder needs 1.9 of the 4 ms per packet. It reads only the 64 data bits, not the error
   correction, and interrupts are off while it follows the link: a demonstration, not a usable receiver. Weak signals are not tested.
 - **ESP32-C3** ([firmware-c3](firmware-c3)), one RISC-V core at 160 MHz without floating point: **receives only**. One minute each from the
-  same Boxer, one floor away: 227 of 234 packets/s at 250 Hz and 463 of 469 at 500 Hz. It uses the same kind of integer decoder as
+  same Boxer, one floor away: 233 of 234 packets/s at 250 Hz and 463 of 469 at 500 Hz. It uses the same kind of integer decoder as
   the ESP8266 (data symbols only), and repairs some packets by trying the second-best value of the least certain symbols. Reusing
   each channel's PLL capacitor code cut a hop from 0.6 to 0.07 ms, which 500 Hz needs. Interrupts are off while it runs: also a
   demonstration. An earlier test build sent ELRS-format test packets that decoded correctly from S3 recordings; it never answered a real
