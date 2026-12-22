@@ -22,12 +22,13 @@ static flrc_work_t flrc_mem;
 #define flrc_im (FLRC_WORK->im)
 #define flrc_mag (FLRC_WORK->mag)
 #define flrc_back (FLRC_WORK->back)
-static float flrc_sign[52]; static uint8_t flrc_label[64];
+static float flrc_sign[52], flrc_join[2]; static uint8_t flrc_label[64];
 static void flrc_init(uint32_t sync) {           // sync word: UID bytes 2 to 5, the last one xor the OTA version
     static const char pre[] = "111100100110100100101"; uint8_t b[FLRC_HEAD];
     for (int k = 0; k < 21; k++) b[k] = (uint8_t)(pre[k] - '0');
     for (int k = 0; k < 32; k++) b[21 + k] = (sync >> (31 - k)) & 1;
     for (int k = 0; k < 52; k++) flrc_sign[k] = (1 ^ b[k + 1] ^ (k ? b[k - 1] : 1)) ? 1.f : -1.f;      // checked against recordings for k = 0
+    for (int k = 0; k < 2; k++) flrc_join[k] = b[51 + k] ? -1.f : 1.f;       // the first two code bits are compared with the last two of the sync word
     for (int s = 0; s < 64; s++) flrc_label[s] = (uint8_t)(__builtin_parity((s << 1) & 0x6d) | __builtin_parity((s << 1) & 0x4f) << 1);   // code bits for a 0; a 1 inverts both
 }
 // Decodes one packet whose first known bit is between samples `from` and `to` of q (pairs I, Q). False when it is not clear.
@@ -60,7 +61,7 @@ static bool FLRC_ATTR flrc_decode(const int16_t *q, int ny, int from, int to, fl
         for (int e = 0; e <= (h & 1); e++) { const int16_t *z = q + 2 * (n + e); r += (float)z[10] * z[0] + (float)z[11] * z[1]; i += (float)z[11] * z[0] - (float)z[10] * z[1]; }
         s[k] = (r * br + i * bi) * (h & 1 ? .5f : 1.f); sum += fabsf(s[k]);
     }
-    s[1] = -s[1];                                // always inverted on the air
+    s[0] *= flrc_join[0]; s[1] *= flrc_join[1];
     // No wrong code bit: run the code backwards. Same result as the search below, which is for damaged packets. The register starts with ones.
     // The SX1280 leaves the first CRC bit out of its first code bit; here that shows in bits 128 and 130.
     {
