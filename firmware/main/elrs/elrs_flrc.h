@@ -48,7 +48,7 @@ static bool FLRC_ATTR flrc_decode(const int16_t *q, int ny, int from, int to, fl
         for (int k = 0; k < 52; k++, R += 5, I += 5, M += 5) { const float s = flrc_sign[k]; r += s * *R; i += s * *I; m += *M; }
         const float v = (r * r + i * i) / (m * m); if (v > best) { best = v; br = r; bi = i; at = h; }
         if (step == 2 && h >= at + 6 && (best > .37f || h > end - 2)) {      // a half match may be just the edge of the packet
-             step = 1; end = at + 3 < end ? at + 3 : end; h = at - 4 < -1 ? -2 : at - 4; }
+             step = 1; end = at + 3 < end ? at + 3 : end; h = at - 4 < -1 ? -1 : at - 4; }        // h++ follows
     }
     o->t = from + at * .5f; o->clear = sqrtf(best); o->cfo = atan2f(bi, br) * (1.625e6f / (5 * 6.2831853f));
     if (o->clear < .45f) return false;

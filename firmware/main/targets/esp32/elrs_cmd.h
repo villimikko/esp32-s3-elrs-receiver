@@ -1117,7 +1117,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                 j.early = !locked ? 60 : rp->sf == 7 ? -177 : 0;       // SF7 while locked: only the second sync chirp, or the time per packet is too short
                 j.wide = (int)(60 * SPS);       // the last packet is less than 0.3 s ago
                 const int64_t first = t_ref + (int64_t)rp->aim - j.early;                                  // recording start for slot n_ref
-                n = n_ref + (int32_t)((now + (locked ? (rp->slow == 2 ? 50 : 110) : 200) - first) / rp->us) + 1;
+                n = n_ref + (int32_t)((now + (locked ? (rp->slow == 2 ? 70 : 110) : 200) - first) / rp->us) + 1;
                 if (n <= last_slot && last_slot - n < 8) n = last_slot + 1;
                 if (locked) ch = combo_channel(n, n_ref, idx_ref);
                 else if (stage == 1) {                      // slot number known: after this hop, try the three possible places in turn
