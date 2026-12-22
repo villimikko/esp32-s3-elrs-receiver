@@ -21,7 +21,8 @@ static int whole_finish(void) {                                     // core 1
     while (elrs_vec_stage23_part(&whole_f,WHOLE_S1,whole_first,whole_end,WHOLE_Q,WHOLE_MAXQ)) {}
     return whole_f.out;
 }
-static bool IRAM_ATTR clean_capture_whole(void) {
+// Always inlined into the main loop, in flash: tested that way, and IRAM has no room for it.
+static inline __attribute__((always_inline)) bool clean_capture_whole(void) {
     prepare_rx();
     if (!gain_applied) { whole_st.fail[0]++; return false; }
     uint32_t *const a=IQ_BUFFER, *const b=WHOLE_B1;

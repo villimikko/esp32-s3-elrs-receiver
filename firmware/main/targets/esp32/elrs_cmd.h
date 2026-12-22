@@ -671,7 +671,7 @@ static void dual_worker(void *arg) {
         if (got && (init < 0 || (unsigned)(init >> 8) != dual.crc_hi)) got = false;
         if (got) dual.dbg_crc++;
         if (!got) {
-            if (j.locked) { dual.misses++; clean_send(0,&j,&d[0]); clean_late(1,j.late); clean_count(1,combo_channel(j.n_slot,dual.n_ref,dual.idx_ref),j.rssi); }
+            if (j.locked) { dual.misses++; clean_send(0,&j,&d[0]); }
             if (dual.r250 && !sfd_only_hit && dual.phase) {
                 /* lost: re-acquire after a run of failures (unlocked) or 1 s of failures (locked) */
                 if (++dual.fail_run > (dual.locked ? 250u : (rp->slow ? 13u << rp->hop : (unsigned)clean_acq_fails))) {
@@ -741,7 +741,6 @@ static void dual_worker(void *arg) {
                     clock_learn(t_sfd, n_abs, true);
                     dual.valid++; if (dual.valid%8==0) clean_send(1,&j,&d[0]);
                     if (type == 2) { clean_sync_ok++; if (init == (int)dual.base) clean_sync_full++; }
-                    clean_late(0,j.late); clean_count(0,combo_channel(j.n_slot,dual.n_ref,dual.idx_ref),j.rssi);
                     if (combo.active) {
                         int expected_index = (dual.idx_ref + (n_abs >> rp->hop) - (dual.n_ref >> rp->hop)) % 240;
                         combo_record(d[0].payload,n_abs,t_sfd,expected_index,

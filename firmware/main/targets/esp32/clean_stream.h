@@ -68,7 +68,8 @@ static void stream_start(int want, int ctx, int big) {      // big: 0 small ring
     stream_ring=big==2 ? STREAM_Q+2*STREAM_MIDQ : big ? STREAM_BIG_RING : stream_small; stream_size=big==2 ? STREAM_MID : big ? STREAM_BIG : STREAM_RING; stream_cost[2]=stream_cyc[2]; stream_cyc[2]=0;
     c->want=stream_want; c->in=c->out=0; c->end=0; c->start=next; __asm__ volatile("memw" ::: "memory"); c->fin=false;
 }
-static bool IRAM_ATTR stream_capture(void) {
+// Always inlined into the main loop, in flash: tested that way, and IRAM has no room for it.
+static inline __attribute__((always_inline)) bool stream_capture(void) {
     prepare_rx();
     if (!gain_applied) { stream_st.fail[0]++; return false; }
     const int total=stream_want*128/13+200;                                     // samples at 16 MS/s, with the filter's tail

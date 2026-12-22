@@ -26,7 +26,7 @@ static int chip_temp(void) {                 // inside the chip, in C, with the 
 }
 static int flrc_text(char *h, int n);          // elrs_cmd.h
 static int rate_force; static bool clean_quit;          // test: stay at this rate number (0 = search); leave the link for the raw commands
-static void clean_poll(void) {
+static __attribute__((noinline)) void clean_poll(void) {
     char l[128];
     int r=burst_serial_poll_line(l,sizeof l);
     if (r!=1) return;
@@ -109,21 +109,7 @@ static void clean_poll(void) {
         for (int i=0; i<16; i++) n+=snprintf(o+n,sizeof o-n," %u",(unsigned)clean_pos[i]);
         memset(clean_pos,0,sizeof clean_pos); ELRS_REPLY("%s\n",o); return;
     }
-    if (!strcmp(l,"TXK?")) {
-        char o[260]; int n=snprintf(o,sizeof o,"TXS late lat=%d exact=%d",(int)clean_lat,clean_exact);
-        for (int i=0; i<8; i++) n+=snprintf(o+n,sizeof o-n," %u/%u",(unsigned)clean_late_hist[0][i],(unsigned)clean_late_hist[1][i]);
-        memset(clean_late_hist,0,sizeof clean_late_hist);
-        ELRS_REPLY("%s\n",o); return;
-    }
     if (sscanf(l,"TXREC %d",&part)==1) { ELRS_REPLY("TXOK rec\n"); clean_dump=part; return; }
-    if (sscanf(l,"TXH %d",&part)==1) {     // TXH 0..3: channel blocks of 20, TXH 4: signal levels, TXH 9: clear
-        if (part==9) { memset(clean_ch_hist,0,320); memset(clean_db_hist,0,sizeof clean_db_hist); ELRS_REPLY("TXOK cleared\n"); return; }
-        char o[320]; int n=snprintf(o,sizeof o,"TXS hist %d",part);
-        for (int i=0; i<20 && part>=0 && part<=4; i++)
-            n+=snprintf(o+n,sizeof o-n," %u/%u",part==4 ? clean_db_hist[0][i] : clean_ch_hist[0][part*20+i],part==4 ? clean_db_hist[1][i] : clean_ch_hist[1][part*20+i]);
-        ELRS_REPLY("%s\n",o);
-        return;
-    }
     if (!strcmp(l,"TXN?")) {     // short receive counters (the full status does not fit in one reply)
         ELRS_REPLY("TXS t=%lld valid=%u misses=%u fixed=%u fixtries=%u gain=%d rssi=%d resets=%u acks=%u tries=%u data=%u err=%u sync=%u reject=%u ratio=%d uplink=%u model=%d/%d rate=%d\n",
             (long long)esp_timer_get_time(),dual.valid,dual.misses,clean_fixed,clean_fix_tries,(int)gain_code,combo.rx.rssi,clean_resets,combo.data_acks,combo.attempts,

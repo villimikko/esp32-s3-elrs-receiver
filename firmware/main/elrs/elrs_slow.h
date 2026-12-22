@@ -30,7 +30,7 @@ static int16_t *slow_w;
 #define SLOW_HOT IRAM_ATTR
 #endif
 typedef struct { int sf, cr, nb; } slow_fmt_t;          // spreading factor, coding 4/cr, packet bytes
-typedef struct { int t_fix, kfix, nsym; bool sure; float score; uint8_t p[16]; } slow_out_t;       // score: mean peak over mean power per symbol
+typedef struct { int t_fix, kfix, nsym; float score; uint8_t p[16]; } slow_out_t;       // score: mean peak over mean power per symbol
 static inline int slow_symbols(const slow_fmt_t *f) {                                   // data symbols
     const int bits = f->cr * 2 * f->nb; return f->sf < 7 ? (bits + f->sf - 1) / f->sf : 8 + (bits - 8 * (f->sf - 2) + f->sf - 1) / f->sf;
 }
@@ -52,7 +52,7 @@ static __attribute__((noinline)) void IRAM_ATTR slow_mul(const int16_t *q, const
         : "+r"(q), "+r"(r), "+r"(d), "+r"(n4) : "r"(shift) : "memory")
     if (conj) SLOW_MUL("2", "3"); else SLOW_MUL("0", "1");
 }
-// Bit 0: plain product as in C; bits 1 and 2: the conjugate version gives q * conj(r) or its mirror image (as good for finding energy).
+// Self-test of slow_mul, shown by TXST?: 1 plain product right, 2 conjugate right, 4 conjugate mirrored (as good for finding energy).
 static int slow_ok = -1;
 static void slow_check(void) {
     static int16_t t[2*20] __attribute__((aligned(16))), o[2*16] __attribute__((aligned(16))); int ok = 7;
@@ -167,7 +167,6 @@ static bool slow_decode(const int16_t *q, int ny, const slow_fmt_t *f, int t_fix
     }
     if (k2 < 0) return false;
     const int kfix = ((r2 >= r1 ? k2 - step : k1) - (sf >= 7 ? 7 : 0)) & (M - 1);          // bin of the value 1
-    o->sure = ((k1 + step - k2 + 1) & (M - 1)) <= 2 && r1 > 2.2f * (.69f * sf + .6f) && r2 > 2.2f * (.69f * sf + .6f);
     float soft[8][26]; memset(soft, 0, sizeof soft);
     const int ns = slow_symbols(f); float score = 0; int used = 0;
     for (int j = 0, first = 0; j < ns; j++) {
@@ -201,15 +200,7 @@ static bool slow_decode(const int16_t *q, int ny, const slow_fmt_t *f, int t_fix
     o->t_fix = t; o->kfix = kfix; o->nsym = used; o->score = used ? score / used : 0;
     return used == ns;
 }
-// Twice the frequency offset in bins, from a down-chirp's and an up-chirp's bin: a timing error moves them in opposite directions.
-static int slow_offset(int down, int up, int sf) {
-    const int M = 1 << sf;
-#ifndef ELRS_SLOW_HOST
-    if (slow_ok & 4) down = M - down;                   // the vector version gives the mirror image
-#endif
-    const int d = (down + up) & (M - 1); return d >= M / 2 ? d - M : d;
-}
-static int slow_off2; static float slow_quiet, slow_clear;       // of the last packet start
+static float slow_quiet;
 static void slow_quiet_update(const int16_t *q, int ny) {       // the lowest level seen lately
     float low = 1e9f;
     for (int k = 0; k + 256 <= ny; k += 256) { int e = 0; for (int n = 0; n < 512; n += 5) e += abs(q[2*k+n]); const float m = e / 103.0f; if (m < low) low = m; }
@@ -220,10 +211,9 @@ static void slow_quiet_update(const int16_t *q, int ny) {       // the lowest le
 static bool slow_own(const int16_t *q, int from, int to, int sf, float score) {
     int e = 0, n = 0; for (int k = 2 * (from < 0 ? 0 : from); k < 2 * to; k += 5, n++) e += abs(q[k]);
     const float lev = (float)e / (n + 1), x = slow_quiet / (lev + 1), full = .57f * (1 << sf) * (1 - x * x);
-    slow_clear = full > 0 ? score / full : 1;
-    return slow_clear > .6f || lev < 2.5f * slow_quiet;
+    return full <= 0 || score / full > .6f || lev < 2.5f * slow_quiet;
 }
-// Look for a packet start (2.25 down-chirps, then 2 up-chirps) anywhere in the buffer. Returns the start of the first down-chirp or -1.
+// Look for a packet start (2.25 down-chirps, then 2 up-chirps) anywhere in the buffer. Returns the start of the first down-chirp, -1: none, -2: leaked from another channel.
 static int slow_find(const int16_t *q, int ny, int sf, float *score) {
     if (!slow_init(sf)) return -1;
     slow_level(q, ny);
@@ -249,9 +239,8 @@ static int slow_find(const int16_t *q, int ny, int sf, float *score) {
         if (d > bs) { bs = d; bt = t; }
     }
     *score = bs / 4;
-    slow_quiet_update(q, ny); const bool own = slow_own(q, bt + (sf >= 7 ? -2 * N : 0), bt + 2 * N, sf, *score);
-    { const int x = slow_sym(q, ny, bt, sf, false, &r), y = slow_sym(q, ny, bt + up, sf, true, &r) - (sf >= 7 ? 8 : 1); slow_off2 = slow_offset(x, y, sf); }
-    return own ? bt : -2;
+    slow_quiet_update(q, ny);
+    return slow_own(q, bt + (sf >= 7 ? -2 * N : 0), bt + 2 * N, sf, *score) ? bt : -2;
 }
 // CRC-16 of the 13-byte packets (polynomial 0x3D65); returns the start value that makes the packet valid.
 static uint16_t slow_crc16(const uint8_t *d, int n, uint16_t c) {

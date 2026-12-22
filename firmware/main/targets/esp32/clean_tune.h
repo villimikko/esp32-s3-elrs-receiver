@@ -80,23 +80,9 @@ static int clean_plan=7500; static int clean_plan_dual=11500;               // a
 static int clean_lead=2200;                // radio setup starts this many us before launch
 static int clean_fix=1; static int64_t clean_plain_time;     // weak-signal repair, last packet decoded without it
 static unsigned clean_fix_tries, clean_fixed;
-// Where do packets get lost? [0] received, [1] missed: per channel (2400 MHz + n) and per 5 dB of signal level at capture.
-static uint16_t clean_ch_hist[2][80];
-static uint16_t clean_db_hist[2][20];
-static void clean_count(int miss, int ch, int rssi) {
-    const int b=rssi<-120 ? 0 : (rssi+120)/5; 
-    if (ch>=0 && ch<80) clean_ch_hist[miss][ch]++;
-    clean_db_hist[miss][b>19 ? 19 : b]++;
-}
 static volatile int clean_dump;      // send this many more recorded packets (failed ones, and every 8th good one)
 static int clean_exact=1;              // 1: true capture start as time zero
 static float clean_lat=178; static int64_t clean_aim;
-static uint32_t clean_late_hist[2][8]; // received/missed by capture lateness: <=5, 15, 30, 60, 120, 240, 1000 us, more
-static void clean_late(int miss, int late) {
-    static const int lim[7]={5,15,30,60,120,240,1000};
-    int b=0; while (b<7 && late>lim[b]) b++;
-    clean_late_hist[miss][b]++;
-}
 static int clean_tune_once=1, clean_skip=1; static unsigned clean_skipped; static int64_t clean_t_plan, clean_t_tune;
 // core 0 steps, us: 0 retune, 1 plan to wait, 2 loop start to plan, 3 wait overshoot, 4 wait for a free buffer, 5 capture to queued,
 // 6 first filter stage; core 1: 7 whole decode, 8 of which second filter stage
