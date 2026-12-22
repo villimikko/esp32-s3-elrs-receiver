@@ -518,7 +518,7 @@ static void clean_send(int ok, const elrs_job_t *j, const elrs_lora_decode_t *d)
 }
 static flrc_out_t flrc_seen;
 int flrc_text(char *h, int n) { const flrc_out_t f = flrc_seen; return snprintf(h, n, "TXS flrc clear=%.2f cfo=%.0fkHz cost=%d filter1=%uus filter2=%uus wait=%uus want=%d\n", (double)f.clear, (double)(f.cfo * 1e-3f), f.cost, (unsigned)(stream_cost[0]/240), (unsigned)(stream_cost[1]/240), (unsigned)(stream_cost[2]/240), stream_want); }
-static int place_hits[3], place_hop[3], place_tries, trial, trial_ok;        // locking on without a SYNC packet
+unsigned lg[12]; static int place_hits[3], place_hop[3], place_tries, trial, trial_ok;        // locking on without a SYNC packet
 // How much longer the transmitter's slot is than ours (two crystals), as a fraction. Learned at any rate, needed where seconds pass between packets.
 static int64_t clock_at; static int32_t clock_n;
 static void clock_learn(int64_t t, int32_t n, bool locked) {        // t: measured packet time in slot n
@@ -1112,6 +1112,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             const int N = 2 << rp->sf; int want = rp->slow == 2 ? rp->us * 13 / 8 + 650 : rp->sf < 7 ? 5200 : rp->sf == 7 ? 9472 : 14000; j.early = 0; j.cand = -1;
             const bool two = rp->pipe;           // too fast for one after the other: record the next one while core 1 decodes
             int tk[2], held = two && locked ? 1 : nbuf; for (int q = 0; q < held; q++) xQueueReceive(dual_free, &tk[q], portMAX_DELAY);
+            const int lw = (int)(esp_timer_get_time() - now);
             portENTER_CRITICAL(&dual.mux);
             phase = dual.phase; locked = dual.locked; const int stage = dual.nonce_stage; t_ref = dual.t_ref; n_ref = dual.n_ref; idx_ref = dual.idx_ref;
             portEXIT_CRITICAL(&dual.mux);
@@ -1123,6 +1124,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                 const int64_t first = t_ref + (int64_t)rp->aim - j.early;                                  // recording start for slot n_ref
                 n = n_ref + (int32_t)((now + (locked ? (rp->slow == 2 ? 70 : 110) : 200) - first) / rp->us) + 1;
                 if (n <= last_slot && last_slot - n < 8) n = last_slot + 1;
+                if (locked) { const int gap = n - last_slot - 1; if (gap > 0 && gap < 50) { lg[n >> rp->hop != last_slot >> rp->hop] += gap; } lg[2]++; lg[3] += lw; if (lw > 100) lg[4]++; const int late = (int)(now - (t_ref + (int64_t)rp->aim - j.early + (int64_t)(last_slot + 1 - n_ref) * rp->us)); if (late > -400 && late < 1000) { lg[5]++; lg[6] += late + 400; if (late > -70) lg[7]++; } }
                 if (locked) ch = combo_channel(n, n_ref, idx_ref);
                 else if (stage == 1) {                      // slot number known: after this hop, try the three possible places in turn
                     const int hops = (n >> rp->hop) - (n_ref >> rp->hop);
@@ -1148,9 +1150,9 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             const int64_t t0 = esp_timer_get_time(); const bool good = stream_capture();
             const int lat = (int)(combo_adc_time - t0); if (good && lat < 400) clean_lat += (lat - clean_lat) / 16;
             c->late = phase ? (int)(combo_adc_time - t_start) : 0; c->t0 = combo_adc_time; c->rssi = (int16_t)phy_get_rssi(); c->snr_q4 = c->rssi * 4 - (int16_t)phy_get_noise_floor();
-            __asm__ volatile("memw" ::: "memory"); c->end = good ? 1 : -1;
+            __asm__ volatile("memw" ::: "memory"); c->end = good ? 1 : -1; lg[8] += (unsigned)(esp_timer_get_time() - t0); lg[9]++; lg[10] += (unsigned)(t0 - clean_t_tune); lg[11] += (unsigned)(clean_t_tune - now);
             caps++;
-            if ((k & 7) == 7) vTaskDelay(1);
+            if ((k & (rp->pipe ? 63 : 7)) == (rp->pipe ? 63 : 7)) vTaskDelay(1);      // for the idle task; costs a packet at the fast rates
             continue;
         }
         if (phase) {

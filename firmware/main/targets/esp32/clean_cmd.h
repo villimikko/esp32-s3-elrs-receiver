@@ -54,6 +54,7 @@ static void clean_poll(void) {
     if (!strcmp(l,"TXHEAT?")) { ELRS_REPLY("TXS heat temp=%d on=%d amp=%d\n",chip_temp(),(int)tune.on,(int)tune.amp); return; }     // temperature inside the chip, C
     if (!strcmp(l,"TXSR?")) { extern int slow_text(char *,int); char h[200]; burst_serial_send(h,slow_text(h,sizeof h)); return; }     // replies at the slow rates
     if (!strcmp(l,"TXFL?")) { extern int flrc_text(char *,int); char h[160]; burst_serial_send(h,flrc_text(h,sizeof h)); return; }     // last FLRC packet: clearness, offset, repaired errors
+    if (!strcmp(l,"TXLG?")) { extern unsigned lg[12]; const unsigned n=lg[2]?lg[2]:1,m=lg[9]?lg[9]:1; ELRS_REPLY("TXS lost same=%u hop=%u plans=%u queue_avg=%u queue_long=%u late_seen=%u late_avg=%d too_late=%u capture=%u wait=%u tune=%u\n",lg[0],lg[1],lg[2],lg[3]/n,lg[4],lg[5],(int)(lg[5]?lg[6]/lg[5]:0)-400,lg[7],lg[8]/m,lg[10]/m,lg[11]/m); memset(lg,0,sizeof lg); return; }
     if (!strcmp(l,"TXST?")) {
         ELRS_REPLY("TXS stream ok=%u fails=%u,%u,%u,%u,%u us=%d margin=%d turns=%d score=%.1f phase=%d locked=%d sfd=%u looks=%u tries=%u good=%u valid=%u misses=%u rate=%d dec=%u/%d heap=%u skipped=%u simd=%d ny=%d clock=%.1fppm locks=%u\n",stream_st.ok,stream_st.fail[0],stream_st.fail[1],
             stream_st.fail[2],stream_st.fail[3],stream_st.fail[4],stream_st.us_all,stream_st.late_min,stream_st.turns,(double)stream_score,(int)dual.phase,(int)dual.locked,(unsigned)dual.sfd_hits,clean_aq[0],clean_aq[2],clean_aq[3],

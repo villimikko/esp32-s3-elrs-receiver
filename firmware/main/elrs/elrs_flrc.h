@@ -60,6 +60,20 @@ static bool FLRC_ATTR flrc_decode(const int16_t *q, int ny, int from, int to, fl
         for (int e = 0; e <= (h & 1); e++) { const int16_t *z = q + 2 * (n + e); r += (float)z[10] * z[0] + (float)z[11] * z[1]; i += (float)z[11] * z[0] - (float)z[10] * z[1]; }
         s[k] = (r * br + i * bi) * (h & 1 ? .5f : 1.f); sum += fabsf(s[k]);
     }
+    s[1] = -s[1];                                // always inverted on the air
+    // No wrong code bit: run the code backwards. Same result as the search below, which is for damaged packets. The register starts with ones.
+    // The SX1280 leaves the first CRC bit out of its first code bit; here that shows in bits 128 and 130.
+    {
+        uint8_t d[11] = {0}; int e = 63, w = 0, w64 = 0, t = 0;
+        for (; t < FLRC_INFO; t++) {
+            const int x = s[2*t] > 0, y = s[2*t+1] > 0, l = flrc_label[e], u = (l >> 1 ^ y) & 1;
+            w ^= 1 ^ u; if (t == 64) w64 = w;
+            if (((l ^ x) & 1) != (u ^ (t == 64 || t == 65 ? w64 : 0))) break;
+            d[t >> 3] |= (uint8_t)(w << (7 - (t & 7))); e = (e << 1 | u) & 63;
+        }
+        if (t == FLRC_INFO) { memcpy(o->p, d, sizeof d); o->cost = 0; return true; }
+    }
+    s[128] = s[130] = 0;
     const float f = 64 * FLRC_CODE / sum; int32_t pm[2][64]; for (int k = 0; k < 64; k++) pm[0][k] = 1 << 20; pm[0][63] = 0;     // the register holds ones: "no change" bits
     int32_t cost = 0;
     for (int t = 0; t < FLRC_INFO; t++) {        // u[t] = 1 ^ w[t] ^ w[t-1] goes through the same code
