@@ -8,7 +8,7 @@ enum { SLOW_NS7=4400, SLOW_NS8=9600, SLOW_TAPER=64, WAVE_BANK=16384 };       // 
 #define WAVE_TAB (rp->slow==2 ? (uint32_t *)SLOW_MEM : CLEAN_BANK1+WAVE_BANK-WAVE_TURN)       // an FLRC packet fills the whole bank
 static int16_t slow_codes[WAVE_CODES]; static int slow_len; static int slow_prep_us, slow_copy_max;
 static volatile uint32_t flrc_key; static volatile bool flrc_key_ok; static volatile float flrc_shift;    // CRC-24 of zeros and the sender's carrier offset, from received packets
-static int slow_lead(void) { return rp->slow==2 ? 2500 : rp->sf==8 ? 3500 : 3000; }     // us before the reply: samples and radio setup
+static int slow_lead(void) { return rp->slow==2 ? 2900 : rp->sf==8 ? 3500 : 3000; }     // us before the reply: samples and radio setup
 static void slow_learn(const flrc_out_t *f) {                            // core 1, after a valid packet
     flrc_key=flrc_crc24(f->p,8,0)^((uint32_t)f->p[8]<<16|f->p[9]<<8|f->p[10]); flrc_key_ok=true;
     const float c=f->cfo>0 ? f->cfo-325000 : f->cfo;                     // the measurement repeats every 325 kHz; transmitters are around -150
