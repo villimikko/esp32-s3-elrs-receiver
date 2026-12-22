@@ -102,7 +102,7 @@ static bool elrs_command(const char *line) {
 /* Phase-locked mode: "ELRSL <captures> [period_us] [crc_hi]".
  * After a valid packet, captures are started on the packet grid so the SFD lands ~150 us into the
  * burst, and the SFD search is limited to +-60 us around that point. crc_hi (6 bits, the ELRS CRC
- * initializer high bits of this link, 0x1F here) makes acceptance strict; 255 = parity only. */
+ * initializer high bits of the link) makes acceptance strict; 255 = parity only. */
 static bool elrs_locked_command(const char *line) {
     unsigned count, period = 2000, crc_hi = 255;
     if (strncmp(line, "ELRSL ", 6) || sscanf(line, "ELRSL %u %u %u", &count, &period, &crc_hi) < 1) return false;
