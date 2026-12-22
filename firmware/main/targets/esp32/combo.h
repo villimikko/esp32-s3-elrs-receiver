@@ -45,7 +45,7 @@ static void combo_record(const uint8_t *p, int32_t slot, int64_t stamp, int inde
 }
 
 static int combo_channel(int32_t slot, int32_t nref, int index) {
-    int idx=(index+(slot>>2)-(nref>>2))%240;
+    int idx=(index+(slot>>rp->hop)-(nref>>rp->hop))%240;
     if (idx<0) idx+=240;
     return fhss_seq[idx];
 }
@@ -54,7 +54,7 @@ static int combo_channel(int32_t slot, int32_t nref, int index) {
 // The previous 3328 us frame ends 672 us before the next edge.
 static bool combo_slot(int64_t ref, int32_t nref, int index) {
     int64_t now=esp_timer_get_time();
-    if (!tune.on) return false;
+    if (!tune.on || rp->slow) return false;
 #ifdef COMBO_RF_LINK
     if (!combo.started) combo.started=now;
     if ((combo.last_ack_time && now-combo.last_ack_time>15000000LL) ||

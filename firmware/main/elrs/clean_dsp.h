@@ -81,17 +81,17 @@ static void ddc_tab_init(void) {
 }
 // In pieces: s1 holds samples first..end-1 of the recording; returns true while there may be more to do with these samples.
 void elrs_vec23_start(elrs_vec23_t *f) {
-    ddc_tab_init(); f->n0 = f->p = f->out = 0;
+    ddc_tab_init(); f->n0 = f->p = f->out = 0; f->max = 3300;
     while (f->n0 < S3_TAPS - 1) { f->n0++; f->p += 3; if (f->p >= 13) { f->p -= 13; f->n0++; } }
 }
 int elrs_vec23_need(const elrs_vec23_t *f) { return 2 * (f->n0 - (S3_TAPS - 1)); }      // oldest sample still needed
 bool IRAM_ATTR elrs_vec_stage23_part(elrs_vec23_t *f, const int16_t *s1, int first, int end, int16_t *dst, int max) {
-    for (; max > 0 && f->out < 3300; max--) {
+    for (; max > 0 && f->out < f->max; max--) {
         if (2 * f->n0 + 16 > end) return false;
         vec_dot2(s1 + 2 * (2 * (f->n0 - (S3_TAPS - 1)) + DDC_OFFSET - first), DDC_TAB + 32 * f->p, dst + 2 * f->out++);
         f->n0++; f->p += 3; if (f->p >= 13) { f->p -= 13; f->n0++; }
     }
-    return f->out < 3300;
+    return f->out < f->max;
 }
 int IRAM_ATTR elrs_vec_stage23(const int16_t *s1, int m, int16_t *dst) {
     ddc_tab_init();

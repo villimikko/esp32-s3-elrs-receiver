@@ -92,7 +92,7 @@ int elrs_lora_stage23_auto(const int16_t *s1, int m, int16_t *dst, void *fscratc
 extern int elrs_vec_ddc, elrs_vec_s1_diff, elrs_vec_s23_permille;
 void elrs_vec_stage23_check(int16_t *s1, int16_t *dst, void *fscratch);
 extern int elrs_bench[6];
-typedef struct { int n0, p, out; } elrs_vec23_t;
+typedef struct { int n0, p, out, max; } elrs_vec23_t;
 void elrs_vec23_start(elrs_vec23_t *f);
 int elrs_vec23_need(const elrs_vec23_t *f);
 bool elrs_vec_stage23_part(elrs_vec23_t *f, const int16_t *s1, int first, int end, int16_t *dst, int max);

@@ -16,6 +16,8 @@ static bool model_store(uint8_t m) {
     nvs_handle_t h; if (nvs_open("elrs", NVS_READWRITE, &h) != ESP_OK) return false;
     const bool ok = nvs_set_u8(h, "model", m) == ESP_OK && nvs_commit(h) == ESP_OK; nvs_close(h); elrs_model = m; return ok;
 }
+static float clock_diff;
+static int rate_force; static bool clean_quit;          // test: stay at this rate number (0 = search); leave the link for the raw commands
 static void clean_poll(void) {
     char l[128];
     int r=burst_serial_poll_line(l,sizeof l);
@@ -37,6 +39,19 @@ static void clean_poll(void) {
         return;
     }
     int part;
+    if (sscanf(l,"TXRATE %d",&part)==1) {
+        bool ok=part==0;
+        for (unsigned i=0; i<sizeof elrs_rates/sizeof *elrs_rates; i++) ok|=elrs_rates[i].code==part;
+        if (ok) rate_force=part;
+        ELRS_REPLY(ok ? "TXOK rate\n" : "TXERR rate\n"); return;
+    }
+    if (!strcmp(l,"TXQUIT")) { clean_quit=true; ELRS_REPLY("TXOK quit\n"); return; }
+    if (!strcmp(l,"TXST?")) {
+        ELRS_REPLY("TXS stream ok=%u fails=%u,%u,%u,%u,%u us=%d margin=%d turns=%d score=%.1f phase=%d locked=%d sfd=%u looks=%u tries=%u good=%u valid=%u misses=%u rate=%d dec=%u/%d heap=%u skipped=%u simd=%d ny=%d clock=%.1fppm locks=%u\n",stream_st.ok,stream_st.fail[0],stream_st.fail[1],
+            stream_st.fail[2],stream_st.fail[3],stream_st.fail[4],stream_st.us_all,stream_st.late_min,stream_st.turns,(double)stream_score,(int)dual.phase,(int)dual.locked,(unsigned)dual.sfd_hits,clean_aq[0],clean_aq[2],clean_aq[3],
+            dual.valid,dual.misses,rp->hz,(unsigned)(clean_cnt[8] ? clean_sum[8]/clean_cnt[8] : 0),clean_top[8],(unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),clean_skipped,slow_ok,stream_want,(double)(clock_diff*1e6f),clean_synclocks);
+        return;
+    }
     if (sscanf(l,"MODEL %d",&part)==1 && part>=-1 && part<=63) {    // receiver number for Model Match, -1 = off; stored
         ELRS_REPLY(model_store(part<0 ? 255 : part) ? "TXOK model %d\n" : "TXERR nvs %d\n",part); return; }
     if (!strcmp(l,"TXBENCH")) {      // only with the remote off or on a lost slot: borrows both decode buffers
