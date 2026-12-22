@@ -91,7 +91,7 @@ static void follow(int seconds, int thr) {
         // 2. that channel comes three times per cycle: try each place
         for (int cand = 0; cand < 240 && !locked && used < total; cand++) {
             if (seq[cand] != HOME) continue;
-            int idx = cand, n = nref, miss = 0, got = 0, cur = -1; uint32_t t = tref; int lim = 28; int perf = per << 6;
+            int idx = cand, n = nref, miss = 0, got = 0, cur = -1; uint32_t t = tref; int lim = 30, ws = 0, wv = 0; int perf = per << 6;
             for (;;) {
                 // next slot that can still be reached
                 const uint32_t start_off = (uint32_t)(9 * SYM / 4 * 128 / 13) - LEAD * 128;
@@ -106,11 +106,13 @@ static void follow(int seconds, int thr) {
                 else if (((o.p[0] & 3) != 2 && x == want) || ((o.p[0] & 3) == 2 && x == 0)) v = true;
                 else { F.badcrc += locked; if ((x & 0x3f00) == 0) F.other += locked; }
                 if (v) {
-                    got++; miss = 0; if (locked) { F.valid++; F.sync += (o.p[0] & 3) == 2; if ((o.p[0] & 3) == 0) memcpy(last_rc, o.p, 8); }
+                    got++; miss = 0; wv++; if (locked) { F.valid++; F.sync += (o.p[0] & 3) == 2; if ((o.p[0] & 3) == 0) memcpy(last_rc, o.p, 8); }
                     int e = fr * 12; if (e > 300) e = 300; if (e < -300) e = -300;   // cycles: tone high = we are late
                     t -= e / 4; perf -= e / 4; F.err_sum += abs(e); F.err_mean += e;
                 } else miss++;
-                if (!locked && got >= 5) { locked = true; F.locks++; }
+                // A wrong place in the hop sequence still gets a few packets (neighbouring channels, about 1 in 15), so ask for many
+                if (!locked && got >= 12) { locked = true; F.locks++; ws = wv = 0; }
+                if (locked && ++ws == 250) { if (wv < 50) miss = 999; ws = wv = 0; }      // and drop a lock that hears too little
                 if (!locked) { F.tests += ok; if (--lim <= 0) break; }
                 if (locked && miss > 150) { locked = false; F.lost++; cand = 240; break; }
                 ESP.wdtFeed();
