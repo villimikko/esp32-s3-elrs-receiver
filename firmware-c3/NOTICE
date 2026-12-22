@@ -16,5 +16,5 @@ Changes made (December 2026):
 References:
 - ExpressLRS 4.0.0, https://github.com/ExpressLRS/ExpressLRS (GPL-3.0): hop sequence, CRC, packet layout, binding UID.
 - Transmit setup sequence adapted from https://github.com/whstudio123/esp32-iq-tx (GPL-3.0-or-later).
-- The PLL functions were taken from Espressif's PHY library and ROM.
+- PLL tuning calls functions in Espressif's PHY library and ROM, which ESP-IDF links in; their code is not copied here.
 - esp-dsp (Apache-2.0) is used from ../firmware/components.
