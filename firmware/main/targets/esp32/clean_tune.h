@@ -72,7 +72,7 @@ static inline void clean_shadow_sync(unsigned b0, int ini, unsigned crc_hi) {
     unsigned x = ((unsigned)ini >> 8) ^ crc_hi;
     if (x > 0 && x < 64) clean_sync_hit++;                 // would pass the SYNC check with one of 63 other values
 }
-static int clean_acq_fails = 60, clean_synclock = 1; static unsigned clean_synclocks, clean_aq[5];
+static int clean_acq_fails = 8, clean_synclock = 1; static unsigned clean_synclocks, clean_aq[5];
 static int clean_sync14 = 1;   // locked: SYNC must carry the full 14-bit base seed (was 6 bits = 1/64 false accept)
 static int clean_rssi_mid = 1; static int16_t clean_mid_rssi;
 static int clean_early=45;                 // capture starts this much earlier, us (TXEARLY)

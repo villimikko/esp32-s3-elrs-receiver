@@ -38,19 +38,19 @@ static int combo_turnaround(int64_t launch, bool rf, int channel) {
     }
     now=esp_timer_get_time();
     if (ELRS_SERIAL_PENDING() || now > launch-60) {
-        if (rf) combo_radio_stop(&saved);
+        if (rf) { combo_radio_stop(&saved); rx_ready=false; prepare_rx(); }
         return -4;
     }
     if (launch-now > 500) elrs_wait_until(launch-500);
     if (ELRS_SERIAL_PENDING() || esp_timer_get_time()>launch-50) {
-        if (rf) combo_radio_stop(&saved);
+        if (rf) { combo_radio_stop(&saved); rx_ready=false; prepare_rx(); }
         return -5;
     }
     portDISABLE_INTERRUPTS();
     int64_t remaining=launch-esp_timer_get_time();
     if (remaining<50 || remaining>600 || ELRS_SERIAL_PENDING()) {
         portENABLE_INTERRUPTS();
-        if (rf) combo_radio_stop(&saved);
+        if (rf) { combo_radio_stop(&saved); rx_ready=false; prepare_rx(); }
         return -5;
     }
     uint32_t first=esp_cpu_get_cycle_count()+(uint32_t)remaining*240;

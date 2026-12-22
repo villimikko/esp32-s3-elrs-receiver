@@ -69,6 +69,7 @@ static uint32_t clean_pos[17];          // packets received per position in the 
 #define RSSI_SETTLE_MS 55
 #define RSSI_BREAK_MS 2000               // no usable RSSI for this long: stop replying until there is one
 static volatile uint32_t reply_ms, reply_before;       // times of our last two replies (1.024 ms units)
+static volatile int rate_next;          // the transmitter's last SYNC packets before a change name the new rate; 0: no change
 static void record_frame(history_t *h, const uint8_t p[8], int32_t slot, int64_t stamp,
                          unsigned base, uint8_t uid4, uint8_t uid5, int expected_index,
                          int rssi, int snr_q4, int latency) {
@@ -78,6 +79,7 @@ static void record_frame(history_t *h, const uint8_t p[8], int32_t slot, int64_t
     if (type == 2) {
         h->matched = p[1] == expected_index && p[2] == (slot & 255) && p[3] == rp->code &&
                      (p[4] & 0x70) == 0 && p[5] == uid4 && ((p[6] ^ uid5) & 0xc0) == 0;   // no Gemini, normal protocol
+        rate_next = !h->matched && p[1] == expected_index && p[2] == (slot & 255) && p[5] == uid4 && p[3] != rp->code ? p[3] : 0;
         if (!h->matched) { h->rejected_sync++; memcpy(clean_bad,p+1,4); clean_bad[4]=p[5]==uid4 && p[6]==uid5; clean_bad_idx=expected_index; return; }
         const unsigned code = (p[4] >> 1) & 7, mm = (p[6] ^ uid5) & 63;
         h->denom = code ? 256u >> code : 0;

@@ -25,7 +25,7 @@ static int chip_temp(void) {                 // inside the chip, in C, with the 
     return (int)lrintf(phy_get_tsens_value()-fix/10.f);
 }
 static int flrc_text(char *h, int n);          // elrs_cmd.h
-static int rate_force; static bool clean_quit;          // test: stay at this rate number (0 = search); leave the link for the raw commands
+static int rate_force; static volatile bool rate_again; static bool clean_quit;          // test: stay at this rate number (0 = search); leave the link for the raw commands
 static __attribute__((noinline)) void clean_poll(void) {
     char l[128];
     int r=burst_serial_poll_line(l,sizeof l);
@@ -50,7 +50,7 @@ static __attribute__((noinline)) void clean_poll(void) {
     if (sscanf(l,"TXRATE %d",&part)==1) {
         bool ok=part==0;
         for (unsigned i=0; i<sizeof elrs_rates/sizeof *elrs_rates; i++) ok|=elrs_rates[i].code==part;
-        if (ok) { rate_force=part; clock_diff=0; }     // forgets the clock difference, so that a test starts from nothing
+        if (ok) { rate_again=part && part==rate_force; rate_force=part; clock_diff=0; }     // forgets the clock difference, so that a test starts from nothing
         ELRS_REPLY(ok ? "TXOK rate\n" : "TXERR rate\n"); return;
     }
     if (!strcmp(l,"TXQUIT")) { clean_quit=true; ELRS_REPLY("TXOK quit\n"); return; }
@@ -146,6 +146,7 @@ static __attribute__((noinline)) void clean_poll(void) {
         combo.rx = (history_t){0}; dual.phase = false; dual.locked = false; dual.nonce_stage = 0; dual.fail_run = 0; dual.dbg_reset++;
         portEXIT_CRITICAL(&dual.mux);
         ELRS_REPLY("TXOK unlock\n"); return; }
+    if (!strcmp(l,"TXPRB?")) { ELRS_REPLY("TXS probe on=%d started=%u passed=%u next=%u givenup=%u\n",(int)probe,probe_stat[0],probe_stat[1],probe_stat[2],probe_stat[3]); return; }     // trial of a new lock
     if (!strcmp(l,"TXACQ?")) { char b[200]; snprintf(b,sizeof b,"TXS acq phase=%d locked=%d stage=%d sfd=%u acq=%u resets=%u synclocks=%u caps=%u inphase=%u tries=%u found=%u payload=%u got=%u crc=%u valid=%llu t=%lld\n",
         (int)dual.phase,(int)dual.locked,(int)dual.nonce_stage,(unsigned)dual.sfd_hits,(unsigned)dual.acq_pkts,(unsigned)dual.dbg_reset,clean_synclocks,clean_aq[0],clean_aq[1],clean_aq[2],clean_aq[3],clean_aq[4],(unsigned)dual.dbg_got,(unsigned)dual.dbg_crc,
         (unsigned long long)dual.valid,(long long)esp_timer_get_time()); ELRS_REPLY(b); return; }
