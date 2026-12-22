@@ -137,26 +137,38 @@ static uint8_t combo_crsf_crc8(const uint8_t *data, unsigned len) {
     return crc;
 }
 
+enum { MSG_REPEAT = 3 };          // each text is sent this many times in a row
+// Demo telemetry: texts in the flight mode field, one after the other, and now and then a battery value. "%" stands for the packets received per second.
+static char msg_list[128] = "HELLO YOUTUBE|NO LORA CHIP|% PACKETS/S";
+static uint8_t msg_frame[24]; static int msg_len, msg_turn; static unsigned msg_valid; static int64_t msg_time;
+static int msg_parts(void) { return (msg_len + 4) / 5; }
+static void msg_next(void) {
+    uint8_t *const f = msg_frame; int n = 3; const char *s = msg_list; int count = 1; for (const char *c = s; *c; c++) count += *c == '|';
+    const int64_t now = esp_timer_get_time(); static int rate; 
+    if (now - msg_time > 900000) { if (msg_time) rate = (int)((dual.valid - msg_valid) * 1000000LL / (now - msg_time)); msg_time = now; msg_valid = dual.valid; }
+    f[0] = 0xC8;                                                            // CRSF sync
+    const int turn = msg_turn++ % (count * MSG_REPEAT + 1);
+    if (turn == count * MSG_REPEAT) {
+        memset(f + 2, 0, 9); f[2] = 0x08; f[4] = 84; f[10] = 77; n = 11;     // battery: 8.4 V, 77 %
+    } else {
+        for (int k = turn / MSG_REPEAT; k; s++) k -= *s == '|';
+        f[2] = 0x21;                                                        // flight mode: text with a zero at the end
+        for (; *s && *s != '|' && n < 18; s++) {
+            if (*s == '%') { char t[8]; const int m = snprintf(t, sizeof t, "%d", rate); for (int k = 0; k < m && n < 18; k++) f[n++] = (uint8_t)t[k]; }
+            else f[n++] = (uint8_t)*s;
+        }
+        f[n++] = 0;
+    }
+    f[1] = (uint8_t)(n - 1); f[n] = combo_crsf_crc8(f + 2, (unsigned)(n - 2)); msg_len = n + 1;
+}
 static void prepare_battery_payload(uint8_t pkt[8], unsigned package, int32_t slot, unsigned base) {
-    uint8_t frame[12];
-    frame[0] = 0xC8;              // CRSF sync
-    frame[1] = 10;                // type(1) + payload(8) + crc(1)
-    frame[2] = 0x08;              // CRSF_FRAMETYPE_BATTERY_SENSOR
-    uint16_t volts = 84;          // 8.4 V
-    frame[3] = (uint8_t)(volts >> 8);
-    frame[4] = (uint8_t)volts;
-    frame[5] = 0; frame[6] = 0;   // current (ignored by the test handset)
-    frame[7] = 0; frame[8] = 0; frame[9] = 0;  // capacity
-    frame[10] = 77;               // remaining %
-    frame[11] = combo_crsf_crc8(&frame[2], 9);
-
-    unsigned off = package == 1 ? 0 : package == 2 ? 5 : 10;
-    unsigned len = package == 0 ? 2 : 5;
+    if (!msg_len) msg_next();
+    const int part = package ? (int)package - 1 : msg_parts() - 1, off = 5 * part, len = msg_len - off < 5 ? msg_len - off : 5; const uint8_t *const frame = msg_frame;
     const uint8_t confirm = pkt[1] & 128;       // from prepare_stats, which always runs first
     memset(pkt, 0, 8);
     pkt[0] = 1;                   // PACKET_TYPE_DATA
     pkt[1] = (uint8_t)(package & 0x7f) | confirm;
-    for (unsigned i = 0; i < len; i++) pkt[2 + i] = frame[off + i];
+    for (int i = 0; i < len; i++) pkt[2 + i] = frame[off + i];
     uint16_t crc = elrs_crc14(pkt, 7, base ^ (slot & 255));
     pkt[0] = (uint8_t)(1u | ((crc >> 8) << 2));
     pkt[7] = (uint8_t)crc;

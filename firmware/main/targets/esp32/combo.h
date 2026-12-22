@@ -117,15 +117,15 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
         if (clean_data_ch>=0) { clean_power(true); clean_learn(true); } clean_prev=1; clean_misses=0;
         combo.data_acks++;
         combo.last_ack_time=now;
-        if (combo.data_state < 2) combo.data_state++;
-        else { combo.data_state=0; combo.data_cooldown=now+1000000; }
+        if ((int)combo.data_state < msg_parts() - 1) combo.data_state++;
+        else { combo.data_state=0; combo.data_cooldown=now+200000; msg_next(); }
     }
     if (combo.data_wait && clean_data_ch>=0) { clean_power(false); clean_learn(false); clean_prev=0;
         if (++clean_misses>=8) { combo.data_wait=false; combo.data_state=0; clean_misses=0; clean_restarts++; } }
     bool stats_now = combo.data_state == 0 && !combo.data_wait &&
                      (now < combo.data_cooldown || (combo.attempts % 4) == 0);
     bool use_data = !stats_now && (combo.data_state!=0 || combo.data_wait || !clean_crowded(ch));
-    unsigned pkg = combo.data_state == 0 ? 1 : combo.data_state == 1 ? 2 : 0;
+    unsigned pkg = !msg_len || (int)combo.data_state < msg_parts() - 1 ? combo.data_state + 1 : 0;
 #else
     const bool use_data=false;
     const unsigned pkg=0;
