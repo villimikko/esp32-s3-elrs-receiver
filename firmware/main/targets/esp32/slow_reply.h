@@ -21,7 +21,7 @@ static void slow_window(uint32_t *d, int len) {
 static void slow_full(const uint8_t q[8], int32_t slot, uint8_t p[13]) {
     const unsigned type=q[0]&3, part=q[1]&31; memset(p,0,13);
     p[0]=(uint8_t)(type | (q[1]>>7)<<2 | part<<3);
-    if (type==1) msg_part(part,10,p+1);
+    if (type==1) data_part(part,10,p+1);
     else memcpy(p+1,q+2,4);                                               // link statistics
     const uint16_t c=slow_crc16(p,11,(uint16_t)(dual.base16^(unsigned)(slot&255))); p[11]=(uint8_t)c; p[12]=(uint8_t)(c>>8);
 }

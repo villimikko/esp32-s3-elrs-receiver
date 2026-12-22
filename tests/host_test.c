@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include "elrs_flrc.h"
 #include "elrs_wave.h"
-#include "demo_text.h"
+#include "crsf_frame.h"
 #include <complex.h>                    // last: its I would clash with a name in the decoder
 
 enum { AIR = 2000000, OUT = 60000, LORA_TRIES = 20, FLRC_TRIES = 200 };
@@ -93,37 +93,28 @@ static void test_checksum(void) {
     check(ok, "13-byte packets: start value found from the checksum");
 }
 // The transmitter's side as in ExpressLRS (StubbornReceiver): pieces 1, 2, ... in order, 0 ends the message but is never accepted first.
-static struct { uint8_t data[64]; int len, next; bool done; } tx;
+static struct { uint8_t data[80]; int len, next; bool done; } tx;
 static bool tx_piece(unsigned number, const uint8_t *data, int size) {
     if (number ? (int)number != tx.next : tx.next <= 1) return false;
     memcpy(tx.data + tx.len, data, (size_t)size); tx.len += size; tx.next++; tx.done = !number; return true;
 }
 static bool deliver(int size) {
-    tx.len = 0; tx.next = 1; tx.done = false; const int parts = msg_parts(size);
+    tx.len = 0; tx.next = 1; tx.done = false; const int parts = data_parts(size);
     for (int k = 0; k < parts; k++) {
         uint8_t piece[10] = {0}; const unsigned number = k < parts - 1 ? (unsigned)k + 1 : 0;       // as in combo.h
-        msg_part(number, size, piece); if (!tx_piece(number, piece, size)) return false;
+        data_part(number, size, piece); if (!tx_piece(number, piece, size)) return false;
     }
-    return tx.done && tx.len >= msg_len && tx.data[0] == 0xC8 && tx.data[1] == msg_len - 2 && crsf_crc8(tx.data + 2, tx.data[1]) == 0;
+    return tx.done && tx.len >= data_len && !memcmp(tx.data, data_frame, (size_t)data_len) && tx.data[0] == 0xC8 && tx.data[1] == data_len - 2 && crsf_crc8(tx.data + 2, tx.data[1]) == 0;
 }
-static void test_text(void) {
-    static const char *const list[] = {"HELLO YOUTUBE|NO LORA CHIP|% PACKETS/S", "HI", "A|", "|", "EXACTLY15CHARS!", "MUCH LONGER THAN THE FIELD|OK", "%%%%"};
-    for (int size = 5; size <= 10; size += 5) {
-        bool ok = true;
-        for (unsigned l = 0; l < sizeof list / sizeof *list; l++) {
-            strcpy(msg_list, list[l]); msg_turn = 0; for (int k = 0; k < 30; k++) { msg_next(k * 12345); ok &= deliver(size); }
-        }
-        check(ok, size == 5 ? "demo texts in 5-byte pieces" : "demo texts in 10-byte pieces");
-    }
-    strcpy(msg_list, "HI|% PACKETS/S"); msg_turn = 0; bool ok = true;
-    for (int k = 0; k < 7; k++) {
-        msg_next(234); ok &= deliver(10);
-        if (k < 6) ok &= tx.data[2] == 0x21 && !strcmp((char *)tx.data + 3, k < 3 ? "HI" : "234 PACKETS/S"); else ok &= tx.data[2] == 0x08 && tx.data[4] == 84 && tx.data[10] == 77;
-    }
-    check(ok, "each text three times, then the battery value");
+static void test_telemetry(void) {
+    static const uint8_t battery[12] = {0xC8, 10, 0x08, 0, 84, 0, 0, 0, 0, 0, 77};
+    data_next(); check(data_len == 12 && !memcmp(data_frame, battery, 11) && deliver(5) && deliver(10), "telemetry: battery frame, in 5- and 10-byte pieces");
+    uint8_t contents[60]; bool ok = true; for (int k = 0; k < 60; k++) contents[k] = (uint8_t)rand();
+    for (int n = 0; n <= 60; n++) { data_set(0x21, contents, n); ok &= deliver(5) && deliver(10); }
+    check(ok, "telemetry: frames of every length arrive complete");
 }
 int main(void) {
     srand(3); wave_turn(table, 32, 0, 0, 0, 0);
-    test_text(); test_checksum(); test_lora(); test_flrc();
+    test_telemetry(); test_checksum(); test_lora(); test_flrc();
     printf(failed ? "%d FAILED\n" : "all passed\n", failed); return failed != 0;
 }

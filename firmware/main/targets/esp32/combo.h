@@ -11,7 +11,7 @@ static struct {
     unsigned u4, candidates, planned, resumed, errors;
     int64_t deadline, last_plan;
     history_t rx;
-    unsigned data_state;      // pieces of the demo telemetry frame confirmed so far
+    unsigned data_state;      // pieces of the telemetry frame confirmed so far
     bool data_wait;
     uint8_t data_ack_prev;
     int64_t data_cooldown;
@@ -32,16 +32,6 @@ static int combo_channel(int32_t slot, int32_t nref, int index) {
     int idx=(index+(slot>>rp->hop)-(nref>>rp->hop))%240;
     if (idx<0) idx+=240;
     return fhss_seq[idx];
-}
-
-// Packets received per second since the last call, for the demo texts; measured over 0.9 s or more.
-static int link_rate(int64_t now) {
-    static int64_t since; static unsigned valid; static int rate;
-    if (now-since>900000) {
-        if (since) rate=(int)((dual.valid-valid)*1000000LL/(now-since));
-        since=now; valid=dual.valid;
-    }
-    return rate;
 }
 
 // Sends a reply if the next telemetry slot is close. ref, nref, index: packet time, slot number and hop index of the last reference.
@@ -89,15 +79,15 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     portEXIT_CRITICAL(&dual.mux);
     combo.last_plan=now;
     combo.candidates++;
-    if (!msg_len) msg_next(0);
-    const int parts=msg_parts(rp->nb==13 ? 10 : 5);
+    if (!data_len) data_next();
+    const int parts=data_parts(rp->nb==13 ? 10 : 5);
     if (combo.data_wait && snap.dl_ack_valid && snap.dl_ack != combo.data_ack_prev) {
         combo.data_wait=false;
         if (clean_data_ch>=0) { clean_power(true); clean_learn(true); } clean_prev=1; clean_misses=0;
         combo.data_acks++;
         combo.last_ack_time=now;
         if ((int)combo.data_state < parts - 1) combo.data_state++;
-        else { combo.data_state=0; combo.data_cooldown=now+200000; msg_next(link_rate(now)); }
+        else { combo.data_state=0; combo.data_cooldown=now+1000000; data_next(); }
     }
     if (combo.data_wait && clean_data_ch>=0) { clean_power(false); clean_learn(false); clean_prev=0;
         if (++clean_misses>=8) { combo.data_wait=false; combo.data_state=0; clean_misses=0; clean_restarts++; } }

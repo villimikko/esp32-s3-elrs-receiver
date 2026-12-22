@@ -6,7 +6,7 @@
 #include <string.h>
 #include "elrs_lora.h"
 #include "rates.h"
-#include "demo_text.h"
+#include "crsf_frame.h"
 
 // Encode an eight-byte SF6 long-interleaved packet. Parallel bit planes and
 // the four trailing padding bits follow ext/LoRa-Long-Interleaver/src/lora_li.
@@ -122,13 +122,13 @@ static bool prepare_stats(const history_t *h, int32_t slot, int64_t launch,
     return true;
 }
 
-// Turns the statistics packet from prepare_stats() into a data packet with one piece of the demo telemetry.
+// Turns the statistics packet from prepare_stats() into a data packet with one piece of the telemetry frame.
 static void prepare_data(uint8_t pkt[8], unsigned package, int32_t slot, unsigned base) {
     const uint8_t confirm = pkt[1] & 128;
     memset(pkt, 0, 8);
     pkt[0] = 1;                   // PACKET_TYPE_DATA
     pkt[1] = (uint8_t)(package & 0x7f) | confirm;
-    msg_part(package, 5, pkt + 2);
+    data_part(package, 5, pkt + 2);
     uint16_t crc = elrs_crc14(pkt, 7, base ^ (slot & 255));
     pkt[0] = (uint8_t)(1u | ((crc >> 8) << 2));
     pkt[7] = (uint8_t)crc;
