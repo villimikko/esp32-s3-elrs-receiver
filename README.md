@@ -25,7 +25,7 @@ Outdoors, ESP32-S3 with its stock antenna and the Boxer at 25 mW, 250 Hz, teleme
 from a small hill, close to a best case). [Details](#outdoors). Range has been measured at 250 Hz only.
 
 Experimental bench firmware, not a flight or vehicle receiver. If you need a receiver, buy one with a Semtech chip: it is better in every way.
-Not affiliated with ExpressLRS or Semtech. LoRa is Semtech's patented technology; this is a hobby experiment, not a product. If you hold rights and see a problem, please open an issue and it will be looked at first. Read
+Not affiliated with ExpressLRS or Semtech. LoRa® is a registered trademark of Semtech Corporation, and parts of LoRa are covered by its patents. This project can't grant rights to them. This is a hobby experiment, not a product. If you hold rights and see a problem, please open an issue and it will be looked at first. Read
 [Safety and law](#safety-and-law) first.
 
 ## Results
