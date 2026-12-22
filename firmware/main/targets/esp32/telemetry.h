@@ -137,8 +137,7 @@ static uint8_t combo_crsf_crc8(const uint8_t *data, unsigned len) {
     return crc;
 }
 
-static void prepare_battery_payload(uint8_t pkt[8], unsigned package, int32_t slot, unsigned base) {
-    uint8_t frame[12];
+static void battery_frame(uint8_t frame[12]) {
     frame[0] = 0xC8;              // CRSF sync
     frame[1] = 10;                // type(1) + payload(8) + crc(1)
     frame[2] = 0x08;              // CRSF_FRAMETYPE_BATTERY_SENSOR
@@ -149,6 +148,9 @@ static void prepare_battery_payload(uint8_t pkt[8], unsigned package, int32_t sl
     frame[7] = 0; frame[8] = 0; frame[9] = 0;  // capacity
     frame[10] = 77;               // remaining %
     frame[11] = combo_crsf_crc8(&frame[2], 9);
+}
+static void prepare_battery_payload(uint8_t pkt[8], unsigned package, int32_t slot, unsigned base) {
+    uint8_t frame[12]; battery_frame(frame);
 
     unsigned off = package == 1 ? 0 : package == 2 ? 5 : 10;
     unsigned len = package == 0 ? 2 : 5;

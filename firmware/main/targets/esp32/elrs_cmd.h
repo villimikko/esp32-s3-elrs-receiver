@@ -1193,7 +1193,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             j.n_slot = n; j.off = off; j.locked = locked; last_slot = n;
             // the packet before a reply: record only its first half (all 64 data bits), then reply, then filter it
             before_reply = combo.active && locked && split_mode && dual.hop && clean_fs4_now && tune.on && reply_late && tx_quick && !tune.dual &&
-                           rp->hz == 250 && combo.rx.denom && !((n + 1) & (combo.rx.denom - 1));
+                           rp->code == 27 && combo.rx.denom && !((n + 1) & (combo.rx.denom - 1));
             j.early = !locked ? 0 : before_reply || after_reply ? 10 : clean_early;     // half recordings: the last data symbol must fit
             after_reply = before_reply;
             int64_t t_start = t_ref + ((int64_t)(n - n_ref) * (int64_t)P) +
@@ -1217,7 +1217,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
         int64_t t0 = esp_timer_get_time();
         w_wait += t0 - tw0;
         j.whole = false;
-        if (clean_whole && !before_reply && rp->hz == 250 && combo.active && locked && split_mode && clean_fs4_now && dual.hop && elrs_vec_s1_diff >= 0 &&
+        if (clean_whole && !before_reply && rp->code == 27 && combo.active && locked && split_mode && clean_fs4_now && dual.hop && elrs_vec_s1_diff >= 0 &&
             (clean_last_whole || (!clean_worker_busy && !uxQueueMessagesWaiting(dual_jobs)))) {
             if (!clean_capture_whole()) continue;
             j.whole = true;

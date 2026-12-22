@@ -24,19 +24,20 @@ static void WAVE_ATTR wave_chirp(uint32_t *d, int n, int sf, const uint32_t *tab
     const double a = 13.0 / (640 << sf), M = 1 << sf; uint32_t ph = 0, inc = (uint32_t)(int32_t)llrint((M / 2 * a * a - M / 2 * a) * 4294967296.0); const uint32_t dd = (uint32_t)llrint(M * a * a * 4294967296.0);
     for (int k = 0; k < n; k++) { d[k] = tab[ph >> 23]; ph += inc; inc += dd; }
 }
-// The symbols of a packet: values, WAVE_DOWN and WAVE_QUARTER. SF7 and SF8, 8 bytes.
-static int wave_codes(const uint8_t p[8], int sf, int cr, int preamble, int16_t *c) {
-    const slow_fmt_t f = {sf, cr, 8}; const int total = cr * 16, n = slow_symbols(&f); uint16_t plane[8] = {0}; uint8_t w = 255; int m = 0;
-    for (int j = 0; j < 8; j++) {
+// The symbols of a packet: values, WAVE_DOWN and WAVE_QUARTER. nb: 8 or 13 bytes.
+static int wave_codes(const uint8_t *p, int nb, int sf, int cr, int preamble, int16_t *c) {
+    const slow_fmt_t f = {sf, cr, nb}; const int nib = 2 * nb, total = cr * nib, n = slow_symbols(&f); uint32_t plane[8] = {0}; uint8_t w = 255; int m = 0;
+    for (int j = 0; j < nb; j++) {
         const unsigned b = p[j] ^ w; w = (uint8_t)(w << 1 | (((w >> 7) ^ (w >> 5) ^ (w >> 4) ^ (w >> 3)) & 1));
-        for (int k = 0; k < 4; k++) plane[k] |= (uint16_t)((((b >> k) & 1) | ((b >> (k + 3)) & 2)) << (2 * j));
+        for (int k = 0; k < 4; k++) plane[k] |= (uint32_t)(((b >> k) & 1) | ((b >> (k + 3)) & 2)) << (2 * j);
     }
     plane[4] = plane[0] ^ plane[1] ^ plane[2]; plane[5] = plane[1] ^ plane[2] ^ plane[3]; plane[6] = plane[0] ^ plane[1] ^ plane[3]; plane[7] = plane[0] ^ plane[2] ^ plane[3];
     while (m < preamble) c[m++] = 0;
     c[m++] = 8; c[m++] = 16; c[m++] = WAVE_DOWN; c[m++] = WAVE_DOWN; c[m++] = WAVE_QUARTER;
+    if (sf < 7) { c[m++] = 1; c[m++] = 1; }                                 // SF5 and SF6: two fixed symbols
     for (int j = 0, at = 0; j < n; j++) {
-        const int v = j < 8 ? sf - 2 : sf; int g = 0;                       // the first 8 symbols carry two bits less
-        for (int k = 0; k < v; k++) { int i = at + k; if (i >= total) i -= total - 1; g |= ((plane[i / 16] >> (i % 16)) & 1) << k; }
+        const int v = sf >= 7 && j < 8 ? sf - 2 : sf; int g = 0;                       // the first 8 symbols carry two bits less
+        for (int k = 0; k < v; k++) { int i = at + k; if (i >= total) i -= total - 1; g |= ((plane[i / nib] >> (i % nib)) & 1) << k; }
         at += v; if (v < sf) g = g << 2 | (__builtin_popcount((unsigned)g) & 1) << 1;
         g ^= g >> 1; g ^= g >> 2; g ^= g >> 4; c[m++] = (int16_t)((g + 1) & ((1 << sf) - 1));
     }

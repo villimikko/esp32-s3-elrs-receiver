@@ -8,7 +8,7 @@
 #define COMBO_LOG(...) ELRS_REPLY(__VA_ARGS__)
 #endif
 #include "turnaround.h"
-static int slow_lead(void); static bool slow_prepare(const uint8_t pkt[8]);        // slow_reply.h
+static int slow_lead(void); static bool slow_prepare(const uint8_t pkt[8], int32_t slot);        // slow_reply.h
 static struct {
     bool active, rf, inhibited;
     unsigned attempts;
@@ -100,10 +100,10 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     ch=40;
 #endif
     int64_t sfd=ref+(int64_t)(slot-nref)*rp->us;
-    const bool late=reply_late && tx_quick && rp->hz==250 && !tune.dual;
+    const bool late=reply_late && tx_quick && rp->code==27 && !tune.dual;
     if (late!=reply_now) return false;
     const int lead=rp->slow ? slow_lead() : reply_now ? LATE_SETUP : tx_quick && rp->hz==500 ? 700 : clean_lead;
-    if (sfd-now>(reply_now ? 4000 : rp->hz!=250 ? rp->launch+lead+(rp->slow==2 ? 1500 : 500)+rp->us : tune.dual ? clean_plan_dual : clean_plan) || sfd-now<rp->launch+lead+(reply_now ? 0 : 100)) return false;   // must leave time for the radio setup
+    if (sfd-now>(reply_now ? 4000 : rp->code!=27 ? rp->launch+lead+(rp->slow==2 ? 1500 : 500)+rp->us : tune.dual ? clean_plan_dual : clean_plan) || sfd-now<rp->launch+lead+(reply_now ? 0 : 100)) return false;   // must leave time for the radio setup
     history_t snap;
     bool blocked;
     portENTER_CRITICAL(&dual.mux);
@@ -118,7 +118,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
         if (clean_data_ch>=0) { clean_power(true); clean_learn(true); } clean_prev=1; clean_misses=0;
         combo.data_acks++;
         combo.last_ack_time=now;
-        if (combo.data_state < 2) combo.data_state++;
+        if (combo.data_state < (rp->nb==13 ? 1u : 2u)) combo.data_state++;       // long packets: the message fits in two
         else { combo.data_state=0; combo.data_cooldown=now+1000000; }
     }
     if (combo.data_wait && clean_data_ch>=0) { clean_power(false); clean_learn(false); clean_prev=0;
@@ -126,7 +126,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     bool stats_now = combo.data_state == 0 && !combo.data_wait &&
                      (now < combo.data_cooldown || (combo.attempts % 4) == 0);
     bool use_data = !stats_now && (combo.data_state!=0 || combo.data_wait || !clean_crowded(ch));
-    unsigned pkg = combo.data_state == 0 ? 1 : combo.data_state == 1 ? 2 : 0;
+    unsigned pkg = combo.data_state == 0 ? 1 : combo.data_state == 1 && rp->nb != 13 ? 2 : 0;
 #else
     const bool use_data=false;
     const unsigned pkg=0;
@@ -197,7 +197,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
         clean_data_ch=ch;
     }
 #endif
-    if (rp->slow) { if (!slow_prepare(pkt)) return false; } else plan_packet(pkt);
+    if (rp->slow) { if (!slow_prepare(pkt,slot)) return false; } else plan_packet(pkt);
     combo.planned++;
     combo.attempts++;
     int elapsed=0;
