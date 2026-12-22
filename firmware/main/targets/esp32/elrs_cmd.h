@@ -517,7 +517,7 @@ static void clean_send(int ok, const elrs_job_t *j, const elrs_lora_decode_t *d)
 }
 static flrc_out_t flrc_seen;
 int flrc_text(char *h, int n) { const flrc_out_t f = flrc_seen; return snprintf(h, n, "TXS flrc clear=%.2f cfo=%.0fkHz cost=%d filter1=%uus filter2=%uus wait=%uus want=%d\n", (double)f.clear, (double)(f.cfo * 1e-3f), f.cost, (unsigned)(stream_cost[0]/240), (unsigned)(stream_cost[1]/240), (unsigned)(stream_cost[2]/240), stream_want); }
-static int place_hits[3], place_hop[3], trial, trial_ok;        // locking on without a SYNC packet
+static int place_hits[3], place_hop[3], place_tries, trial, trial_ok;        // locking on without a SYNC packet
 // How much longer the transmitter's slot is than ours (two crystals), as a fraction. Learned at any rate, needed where seconds pass between packets.
 static int64_t clock_at; static int32_t clock_n;
 static void clock_learn(int64_t t, int32_t n, bool locked) {        // t: measured packet time in slot n
@@ -557,9 +557,17 @@ static void dual_worker(void *arg) {
             memset(d, 0, sizeof d);
             int t_fix = rp->tfix + (int)(j.early * SPS), win = j.locked ? rp->wide : j.wide; bool look = true, fl = false; flrc_out_t f;
             if (rp->slow == 2) {
+                // Packets leaking in from the next channel are less clear (0.47-0.55) than own ones (0.68). Weak ones are too: allow them a quarter of the time.
+                const float own = (tb >> 20 & 3) == 3 ? .5f : .62f;
                 t_fix -= j.late * 13 / 8;
                 if (j.locked || dual.phase) fl = flrc_decode(STREAM_Q, j.ny, t_fix - win, t_fix + win, &f);
-                else { clean_aq[0]++; for (int a = 0; a < j.ny - FLRC_SPAN && !fl; a += 540) fl = flrc_decode(STREAM_Q, j.ny, a, a + 545, &f) && f.clear > .7f; look = sfd_only_hit = fl; }
+                else {
+                    clean_aq[0]++;
+                    if (own > .6f) for (int a = 0; (a = flrc_rise(STREAM_Q, j.ny, a)) >= 0 && !fl; a += 64) fl = flrc_decode(STREAM_Q, j.ny, a - 24, a + 96, &f) && f.clear > own && f.cost < 400;
+                    else for (int a = 0; a < j.ny - FLRC_SPAN && !fl; a += 540) fl = flrc_decode(STREAM_Q, j.ny, a, a + 545, &f) && f.clear > own && f.cost < 1500;       // weak: search everything, slow
+                    look = fl;                                    // the whole packet is there: its checksum decides
+                }
+                if (fl && !j.locked && f.clear < own) fl = false;
                 if (fl) { flrc_seen = f; d[0].t_sfd = (int)(f.t + .5f); }
             } else if (!j.locked && !dual.phase) {
                 float sc; const int t = slow_find(STREAM_Q, j.ny, rp->sf, &sc), N = 2 << rp->sf;
@@ -594,14 +602,14 @@ static void dual_worker(void *arg) {
                             if (place_hits[j.cand] >= 2) {      // count from this packet on: the first one is up to seconds old, and the clocks differ
                                 dual.idx_ref = (80 * j.cand + hop - (dual.n_ref >> rp->hop)) % 240; dual.n_ref = j.n_slot; dual.t_ref = j.t0 + (int64_t)(d[0].t_sfd / SPS); dual.nonce_stage = 2; dual.locked = true; dual.lock_t = j.t0; clean_synclocks++; trial = 32; trial_ok = 0; }
                             else got = false;
-                        } else { memset(place_hits, 0, sizeof place_hits); place_hop[0] = place_hop[1] = place_hop[2] = -1; dual.t_ref = j.t0 + (int64_t)(d[0].t_sfd / SPS); dual.n_ref = nonce; dual.nonce_stage = 1; got = false; }
+                        } else { place_tries = 0; memset(place_hits, 0, sizeof place_hits); place_hop[0] = place_hop[1] = place_hop[2] = -1; dual.t_ref = j.t0 + (int64_t)(d[0].t_sfd / SPS); dual.n_ref = nonce; dual.nonce_stage = 1; got = false; }
                         portEXIT_CRITICAL(&dual.mux); sfd_only_hit = false;
                     } else if (got) sfd_only_hit = false;
                     d[0].have_payload = got;
                 }
             }
-            // The first packet may have leaked in from the next channel; then none of the 3 places is right. The right one answers every third hop.
-            if (!got && !j.locked && j.cand >= 0 && (j.n_slot >> rp->hop) - (dual.n_ref >> rp->hop) >= 9) dual.fail_run = 1000;
+            // The first packet may have leaked in from the next channel; then none of the 3 places is right. The right one answers whenever it is tried.
+            if (!got && !j.locked && j.cand >= 0 && ++place_tries >= (rp->slow == 2 ? 24 : 12) && (j.n_slot >> rp->hop) - (dual.n_ref >> rp->hop) >= 9) dual.fail_run = 1000;
             if (j.locked && trial) {                    // the first 32 slots after the lock: at least half must arrive
                 trial_ok += got;
                 if (!--trial && trial_ok < 16) {
@@ -1114,7 +1122,10 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                 if (locked) ch = combo_channel(n, n_ref, idx_ref);
                 else if (stage == 1) {                      // slot number known: after this hop, try the three possible places in turn
                     const int hops = (n >> rp->hop) - (n_ref >> rp->hop);
-                    if (hops > 0) { j.cand = (hops - 1) % 3; ch = fhss_seq[(80 * j.cand + hops) % 240]; }
+                    if (hops > 0) {
+                        static unsigned turn; j.cand = ++turn % 3;                                         // every other time the one that has answered already
+                        if (turn & 1) for (int q = 0; q < 3; q++) if (place_hits[q]) j.cand = q;
+                        ch = fhss_seq[(80 * j.cand + hops) % 240]; }
                 }
                 t_start = first + (int64_t)(n - n_ref) * rp->us + (locked ? 0 : (int64_t)((float)(n - n_ref) * rp->us * clock_diff));     // once locked, t_ref follows the drift
                 if (rp->slow == 2) want = rp->tfix + (int)(j.early * SPS) + (locked ? rp->wide : j.wide) + FLRC_SPAN + 8;

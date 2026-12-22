@@ -6,6 +6,7 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #ifndef FLRC_ATTR
 #define FLRC_ATTR
@@ -46,7 +47,8 @@ static bool FLRC_ATTR flrc_decode(const int16_t *q, int ny, int from, int to, fl
         float r = 0, i = 0, m = 1; const float *R = flrc_re + h, *I = flrc_im + h, *M = flrc_mag + h;
         for (int k = 0; k < 52; k++, R += 5, I += 5, M += 5) { const float s = flrc_sign[k]; r += s * *R; i += s * *I; m += *M; }
         const float v = (r * r + i * i) / (m * m); if (v > best) { best = v; br = r; bi = i; at = h; }
-        if (step == 2 && best > .2f && h >= at + 6) { step = 1; end = at + 3 < end ? at + 3 : end; h = at - 4 < -1 ? -2 : at - 4; }
+        if (step == 2 && h >= at + 6 && (best > .37f || h > end - 2)) {      // a half match may be just the edge of the packet
+             step = 1; end = at + 3 < end ? at + 3 : end; h = at - 4 < -1 ? -2 : at - 4; }
     }
     o->t = from + at * .5f; o->clear = sqrtf(best); o->cfo = atan2f(bi, br) * (1.625e6f / (5 * 6.2831853f));
     if (o->clear < .45f) return false;
@@ -73,6 +75,17 @@ static bool FLRC_ATTR flrc_decode(const int16_t *q, int ny, int from, int to, fl
     cost = p[e]; uint8_t u[FLRC_INFO]; for (int t = FLRC_INFO - 1; t >= 0; t--) { u[t] = e & 1; e = e >> 1 | flrc_back[t][e] << 5; }
     memset(o->p, 0, sizeof o->p); int w = 0; for (int t = 0; t < FLRC_INFO; t++) { w ^= 1 ^ u[t]; o->p[t >> 3] |= (uint8_t)(w << (7 - (t & 7))); }
     o->cost = cost; return true;
+}
+// Next place after `from` where the level doubles: a packet's first known bit comes 0-80 samples later. -1: none.
+static int FLRC_ATTR flrc_rise(const int16_t *q, int ny, int from) {
+    enum { B = 32 }; int low = 1 << 30, prev = 0;
+    for (int k = 0; k + B <= ny; k += B) { int e = 0; for (int n = 0; n < 2 * B; n += 3) e += abs(q[2 * k + n]); if (e < low) low = e; }
+    for (int k = from & ~(B - 1); k + B <= ny; k += B) {
+        int e = 0; for (int n = 0; n < 2 * B; n += 3) e += abs(q[2 * k + n]);
+        if (e > 3 * low + 100 && (k == from || prev * 2 < e)) return k;
+        prev = e;
+    }
+    return -1;
 }
 static uint32_t flrc_crc24(const uint8_t *d, int n, uint32_t c) {
     while (n--) { c ^= (uint32_t)*d++ << 16; for (int b = 0; b < 8; b++) c = (c << 1 ^ (c & 0x800000 ? 0x5D6DCB : 0)) & 0xffffff; }
