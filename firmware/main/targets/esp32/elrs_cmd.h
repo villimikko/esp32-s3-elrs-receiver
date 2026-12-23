@@ -10,13 +10,40 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_timer.h"
+#include "driver/gptimer.h"
+// Stops this core until shortly before time t (us): cooler than waiting in a loop. A timer interrupt wakes it.
+static int nap_on = 1; static int64_t nap_us;
+static bool IRAM_ATTR nap_wake(gptimer_handle_t h, const gptimer_alarm_event_data_t *e, void *a) { return false; }
+static void core_nap(int64_t t) {
+    static gptimer_handle_t h; static bool failed;
+    if (!nap_on || failed) return;
+    if (!h) {
+        const gptimer_config_t c = {.clk_src = GPTIMER_CLK_SRC_DEFAULT, .direction = GPTIMER_COUNT_UP, .resolution_hz = 1000000};
+        const gptimer_event_callbacks_t cb = {.on_alarm = nap_wake};
+        if (gptimer_new_timer(&c, &h) || gptimer_register_event_callbacks(h, &cb, NULL) || gptimer_enable(h) || gptimer_start(h)) { failed = true; return; }
+    }
+    for (;;) {
+        const int64_t now = esp_timer_get_time(), left = t - now - 25;
+        if (left < 30) return;
+        uint64_t n; const unsigned old = XTOS_SET_INTLEVEL(3);           // the alarm must not come before the core sleeps
+        gptimer_get_raw_count(h, &n);
+        const gptimer_alarm_config_t al = {.alarm_count = n + (uint64_t)left};
+        gptimer_set_alarm_action(h, &al);
+        __asm__ volatile("waiti 0" ::: "memory"); XTOS_RESTORE_INTLEVEL(old);
+        nap_us += esp_timer_get_time() - now;
+    }
+}
 /* Wait for a capture time: sleep through the scheduler for the bulk (CPU free for other tasks), spin only the
    last ~1.5 ms for timing precision. */
 static void elrs_wait_until(int64_t t) {
     const int64_t tick_us = 1000000 / configTICK_RATE_HZ;
     int64_t left = t - esp_timer_get_time();
     if (left > 1500 + tick_us) vTaskDelay((TickType_t)((left - 1500) / tick_us));
+    core_nap(t);
     while (esp_timer_get_time() < t) {}
+}
+static void reply_wait_until(int64_t t) {                 // before a reply: awake, a late wake-up would cost the reply
+    const int on = nap_on; nap_on = 0; elrs_wait_until(t); nap_on = on;
 }
 #ifndef ELRS_ACQ
 #define ELRS_ACQ(n, us) acquire_iq((n), 0, 0, (us))

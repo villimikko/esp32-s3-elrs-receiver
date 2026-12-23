@@ -39,6 +39,7 @@ static inline __attribute__((always_inline)) bool clean_capture_whole(void) {
     int why=1, total=0; bool running=true;
 #define WHOLE_CHECK() do { if (running && (total=whole_total())>=WHOLE_STOP) { REG_WRITE(COMBO_ADC_REG,0); REG_WRITE(SRAM_OWNER_REG,owner); \
         whole_st.stop=total; running=false; } } while (0)
+    core_nap(t0+(WHOLE_SWITCH-400)/16);                             // nothing to do until the memory switch
     while ((int)(REG_READ(0x60033d60u)&0x3fff)<WHOLE_SWITCH-400) if (esp_timer_get_time()-t0>1100) goto fail;
     portDISABLE_INTERRUPTS();
     while ((int)(REG_READ(0x60033d60u)&0x3fff)<WHOLE_SWITCH+24) {}

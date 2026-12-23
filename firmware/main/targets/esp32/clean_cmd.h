@@ -20,8 +20,9 @@ static bool model_store(uint8_t m) {
 }
 static float clock_diff;
 #include "hal/temperature_sensor_ll.h"
+extern int16_t phy_get_tsens_value(void);
 static int chip_temp(void) {                 // inside the chip, in C, with the factory correction
-    extern int16_t phy_get_tsens_value(void); static int fix, known; if (!known) { fix=temperature_sensor_ll_load_calib_param(); known=1; }
+    static int fix, known; if (!known) { fix=temperature_sensor_ll_load_calib_param(); known=1; }
     return (int)lrintf(phy_get_tsens_value()-fix/10.f);
 }
 static int flrc_text(char *h, int n);          // elrs_cmd.h
@@ -54,7 +55,8 @@ static __attribute__((noinline)) void clean_poll(void) {
         ELRS_REPLY(ok ? "TXOK rate\n" : "TXERR rate\n"); return;
     }
     if (!strcmp(l,"TXQUIT")) { clean_quit=true; ELRS_REPLY("TXOK quit\n"); return; }
-    if (!strcmp(l,"TXHEAT?")) { ELRS_REPLY("TXS heat temp=%d on=%d amp=%d\n",chip_temp(),(int)tune.on,(int)tune.amp); return; }     // temperature inside the chip, C
+    if (sscanf(l,"TXNAP %d",&part)==1) { nap_on=part; ELRS_REPLY("TXOK nap=%d slept_ms=%d\n",nap_on,(int)(nap_us/1000)); return; }     // 0: wait in a loop instead of sleeping
+    if (!strcmp(l,"TXHEAT?")) { ELRS_REPLY("TXS heat temp=%d raw=%d on=%d amp=%d\n",chip_temp(),(int)phy_get_tsens_value(),(int)tune.on,(int)tune.amp); return; }     // temperature inside the chip, C
     if (!strcmp(l,"TXSR?")) { char h[200]; burst_serial_send(h,slow_text(h,sizeof h)); return; }     // replies at the slow rates
     if (!strcmp(l,"TXFL?")) { char h[160]; burst_serial_send(h,flrc_text(h,sizeof h)); return; }     // last FLRC packet: clearness, offset, repaired errors
     if (!strcmp(l,"TXST?")) {

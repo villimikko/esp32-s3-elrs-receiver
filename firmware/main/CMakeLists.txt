@@ -73,7 +73,7 @@ endif()
 idf_component_register(SRCS "${receiver}" ${sources}
     LDFRAGMENTS ${fragments}
     PRIV_INCLUDE_DIRS "common" ${target_includes} "diagnostics"
-    REQUIRES ${dependencies})
+    REQUIRES ${dependencies} esp_driver_gptimer)
 
 # Regenerate at build time (not only CMake configure time). The embedded record
 # is also the artifact exporter's source of revision and UTC build time.

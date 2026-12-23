@@ -41,7 +41,7 @@ static int combo_turnaround(int64_t launch, bool rf, int channel) {
         if (rf) { combo_radio_stop(&saved); rx_ready=false; prepare_rx(); }
         return -4;
     }
-    if (launch-now > 500) elrs_wait_until(launch-500);
+    if (launch-now > 500) reply_wait_until(launch-500);
     if (ELRS_SERIAL_PENDING() || esp_timer_get_time()>launch-50) {
         if (rf) { combo_radio_stop(&saved); rx_ready=false; prepare_rx(); }
         return -5;

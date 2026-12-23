@@ -116,12 +116,12 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
             }
             while ((clean_worker_busy || uxQueueMessagesWaiting(dual_jobs)) && esp_timer_get_time()<launch-1500) esp_rom_delay_us(5);
         }
-        else if (!reply_now && esp_timer_get_time() < launch-lead) elrs_wait_until(launch-lead);
+        else if (!reply_now && esp_timer_get_time() < launch-lead) reply_wait_until(launch-lead);
         clean_dual_ok=tune.dual && !clean_worker_busy && !uxQueueMessagesWaiting(dual_jobs);
         if (tune.dual && !clean_dual_ok) clean_fallback++;
-        if (!reply_now && esp_timer_get_time() < launch-lead) elrs_wait_until(launch-lead);      // reply_now: start at once
+        if (!reply_now && esp_timer_get_time() < launch-lead) reply_wait_until(launch-lead);      // reply_now: start at once
     } else {
-        elrs_wait_until(launch-950);
+        reply_wait_until(launch-950);
         if (uxQueueMessagesWaiting(dual_free)!=2) return false;
     }
     portENTER_CRITICAL(&dual.mux);
