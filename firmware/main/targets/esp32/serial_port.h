@@ -120,15 +120,15 @@ static void ser_receive(crsf_stream_t *s) {
 // The XIAO's BOOT button and yellow LED, as on an ordinary receiver. Button for 1 to 4 s: bind mode, longer: Wi-Fi page. Not while armed.
 // LED: on: link; slow blinking: searching; two quick blinks: bind mode; quick blinking while the button is held long enough.
 static void ser_button_led(uint32_t now) {
-    static bool ready; static uint32_t down; static int shown=-1;
+    static bool ready, held_down; static uint32_t down; static int shown=-1;
     if (!ready) { ready=true; const gpio_config_t b={.pin_bit_mask=1ull<<0,.mode=GPIO_MODE_INPUT,.pull_up_en=GPIO_PULLUP_ENABLE}, l={.pin_bit_mask=1ull<<21,.mode=GPIO_MODE_OUTPUT}; gpio_config(&b); gpio_config(&l); }
     const bool pressed=!gpio_get_level(GPIO_NUM_0), armed=chan_armed && !out_lost;
-    if (pressed && !down) down=now|1;
-    const uint32_t held=down ? now-down : 0;
-    if (!pressed && down) {
-        down=0;
+    if (pressed && !held_down) { held_down=true; down=now; }
+    const uint32_t held=held_down ? now-down : 0;
+    if (!pressed && held_down) {
+        held_down=false;
         if (!armed && held>=4000) { elrs_set_setup_flag(1); esp_restart(); }
-        if (!armed && held>=1000 && bind_store!=3) bind_start();
+        if (!armed && held>=1000 && bind_store!=3) { bind_start(); }
     }
     const uint32_t t=now%1000; const int on=held>=4000 ? t%100<50 : held>=1000 ? t%250<125 : bind_run ? t<80 || (t>=200 && t<280) : !out_lost ? 1 : t<100;
     if (on!=shown) { shown=on; gpio_set_level(GPIO_NUM_21,!on); }
@@ -137,7 +137,7 @@ static void ser_button_led(uint32_t now) {
 // while driving), nor in bind mode, nor once somebody has given commands over USB. The page closes after 5 minutes and the receiver listens again.
 static uint8_t tx_auto=1; static uint16_t wifi_after=60; static bool usb_used, wifi_test;       // wifi_after 0: off
 static void ser_auto_wifi(uint32_t now) {
-    static bool heard; static uint32_t from; if (!from) from=now|1;
+    static bool heard, begun; static uint32_t from; if (!begun) { begun=true; from=now; }
     if (out_seen || combo.rx.match_count) heard=true;
     if (!wifi_after || bind_run || (!wifi_test && (heard || usb_used)) || now-from<wifi_after*1000u) return;
     ELRS_REPLY("TXS no transmitter heard: Wi-Fi page\n"); elrs_set_setup_flag(1); vTaskDelay(pdMS_TO_TICKS(20)); esp_restart();
