@@ -486,7 +486,7 @@ static uint64_t prof[5]; static unsigned profn[2];
 #include "elrs_weak.h"
 #include "weak_test.h"
 #include "two_parts.h"
-static unsigned prof_max; static bool tune_auto = true;
+static unsigned prof_max; static bool tune_auto = true, was_two;
 #include "link_cmd.h"
 static void dual_worker(void *arg) {
     (void)arg;
@@ -939,7 +939,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
         if (combo.active && locked && combo_slot(t_ref, n_ref, idx_ref)) continue;
         if (phase) {
             int64_t now = esp_timer_get_time();
-            int32_t n = n_ref + (int32_t)((now + ELRS_PLAN_MARGIN_US - t_ref) / (int64_t)P) + 1;
+            int32_t n = n_ref + (int32_t)((now + ELRS_PLAN_MARGIN_US - (locked && was_two ? 150 : 0) - t_ref) / (int64_t)P) + 1;      // the recording starts 217 us after that
             /* the worker may rebase n_ref (re-acquisition): only keep slots monotonic within a few slots */
             if (n <= last_slot && last_slot - n < 8) n = last_slot + 1;
             float off = 0;
@@ -984,7 +984,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
         unsigned el;
         int64_t t0 = esp_timer_get_time();
         w_wait += t0 - tw0;
-        const bool two = split_mode && j.locked && combo.active && two_wanted(j.n_slot, t0); if (two) j.ncap = TWO_FIRST;
+        const bool two = split_mode && j.locked && combo.active && two_wanted(j.n_slot, t0); was_two = two; if (two) j.ncap = TWO_FIRST;
         if (!ELRS_ACQ(j.ncap, &el)) continue;
         prof[0] += esp_timer_get_time() - t0;
         if (combo.active) { j.latency = combo_adc_time - t0; j.rssi = (int16_t)phy_get_rssi(); j.snr_q4 = j.rssi * 4 - (int16_t)phy_get_noise_floor(); if (j.snr_q4 > 127) j.snr_q4 = 127; }   // the report has 8 bits

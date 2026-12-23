@@ -27,7 +27,7 @@ static int weak_sf; static uint8_t weak_rev[64], weak_gray[64];     // place of 
 static float weak_ref[2 * 128], weak_buf[2 * 128], weak_cos[256], weak_turn[6 * 32];
 static int16_t weak_met[WEAK_SYMS][64];                      // log-likelihood of every value of every symbol, 1/16
 typedef struct { float *iq; int ny, ny2; float gap; } weak_rec_t;      // samples (pairs) at 1.625 MS/s; ny2 more after them that begin at time `gap`, 0: one part
-typedef struct { float t, slip, power, noise; int n; uint8_t v[WEAK_SYMS], p[8]; } weak_out_t;
+typedef struct { float t, slip, power, noise; int n; uint32_t have; uint8_t v[WEAK_SYMS], p[8]; } weak_out_t;      // have: a bit for every symbol in the recording
 enum { WEAK_ROUNDS = 2, WEAK_MOVE = 16, WEAK_SURE = 48, WEAK_ALTS = 10, WEAK_COST = 88 };
 #ifndef WEAK_WIDE
 #define WEAK_WIDE wide / 2
@@ -104,7 +104,7 @@ static WEAK_HOT void weak_bytes(const uint8_t *v, int sf, uint8_t *p) {      // 
 // Data symbols of a packet that starts at T. mix: both parts of a chirp are added with the phase that belongs to o->slip and the likelihood of all values
 // is kept in weak_met. Otherwise a quick look: only as many symbols as hold the message, the parts added as powers.
 static WEAK_HOT void weak_data(const weak_rec_t *y, int sf, int ns, float T, bool mix, weak_out_t *o) {
-    const int M = 1 << sf, N = 2 * M; const float usual = o->noise, amp = o->power, slip = o->slip; float cx = 0, cy = 0, all = 0, tops = 0; int n = 0;
+    const int M = 1 << sf, N = 2 * M; const float usual = o->noise, amp = o->power, slip = o->slip; float cx = 0, cy = 0, all = 0, tops = 0; int n = 0; uint32_t have = 0;
     if (mix) memset(weak_met, 0, sizeof weak_met);
     for (int part = 0; part < 2; part++) {                   // a recording may have two parts with a gap between them
         const float *q = part ? y->iq + 2 * y->ny : y->iq, t = part ? T - y->gap : T; const int ny = part ? y->ny2 : y->ny; if (!ny) break;
@@ -116,7 +116,7 @@ static WEAK_HOT void weak_data(const weak_rec_t *y, int sf, int ns, float T, boo
             if (mix) for (int r = 0; r < M; r++, x += 4) { const float a = x[0] + x[2] * rc - x[3] * rs, b = x[1] + x[2] * rs + x[3] * rc, p = a * a + b * b; pw[r] = p; sum += p; if (p > top) { top = p; at = r; } }
             else for (int r = 0; r < M; r++, x += 4) { const float p = x[0] * x[0] + x[1] * x[1] + x[2] * x[2] + x[3] * x[3]; sum += p; if (p > top) { top = p; at = r; } }
             x = weak_buf + 4 * at; px += x[0] * x[2] + x[1] * x[3]; py += x[1] * x[2] - x[0] * x[3];
-            o->v[j] = weak_rev[at]; n++; const float rest = (sum - top) / (float)(M - 1); all += rest; tops += top;
+            o->v[j] = weak_rev[at]; n++; have |= 1u << j; const float rest = (sum - top) / (float)(M - 1); all += rest; tops += top;
             if (mix) {                                       // ln I0(x) is about sqrt(4 + x*x) - 2; a symbol with a burst of interference counts by its own noise
                 const float no = rest > 1.5f * usual ? rest : usual, c = 4 * (amp / no) / no;      // no * no can be too large for a float
                 for (int r = 0; r < M; r++) { const float l = weak_sqrt(4 + c * pw[r]) - 2; weak_met[j][weak_gray[weak_rev[r]]] = (int16_t)(l > 500 ? 8000 : (int)(16 * l)); }
@@ -124,7 +124,7 @@ static WEAK_HOT void weak_data(const weak_rec_t *y, int sf, int ns, float T, boo
         }
         const float a = 6.2831853f * late, c = cosf(a), s = sinf(a); cx += px * c + py * s; cy += py * c - px * s;      // the phase without what the start of this part's samples adds
     }
-    o->n = n; o->t = T; if (!n) return;
+    o->n = n; o->have = have; o->t = T; if (!n) return;
     const float a = atan2f(cy, cx) * .15915494f; o->slip = a - rintf(a);      // how far the time is off, in chips
     o->noise = all / (float)n + 1e-9f; o->power = tops / (float)n - o->noise; if (o->power < o->noise) o->power = o->noise;
 }
@@ -143,12 +143,12 @@ static void weak_known(const uint8_t last[8], int16_t *known) {      // what the
 static inline int weak_max(int a, int b) { return a > b ? a : b; }
 // Error correction. What the 16 candidates of every half-byte say about their bits goes back into the symbols, where it rules out values, and so on.
 // Then the best message, or one near it that fits the CRC. Returns the number of swaps, -1: nothing fits.
-static WEAK_HOT int weak_soft(int sf, int cr, int ns, uint16_t expect, const int16_t *known, uint8_t *p) {
+static WEAK_HOT int weak_soft(int sf, int cr, uint32_t have, uint16_t expect, const int16_t *known, uint8_t *p) {
     const int M = 1 << sf, total = 16 * cr; int16_t in[8 * 16 + 8], prior[8 * 16 + 8]; int code[16][16];
     memset(prior, 0, sizeof prior); memcpy(prior, known, 64 * 2);
     for (int round = 0; ; round++) {
         memset(in, 0, sizeof in);
-        for (int j = 0; j < ns; j++) {
+        for (int j = 0; have >> j; j++) { if (!(have >> j & 1)) continue;
             int u[64], at[6]; for (int b = 0; b < sf; b++) { at[b] = j * sf + b; if (at[b] >= total) at[b] -= total - 1; }
             for (int g = 0; g < M; g++) u[g] = weak_met[j][g];
             for (int b = 0, st = 1; b < sf; b++, st *= 2) { const int a = prior[at[b]]; if (a) for (int k = st; k < M; k += 2 * st) for (int g = k; g < k + st; g++) u[g] += a; }
@@ -230,7 +230,7 @@ static WEAK_HOT int weak_decode(const weak_rec_t *rec, const elrs_lora_cfg_t *cf
     if (!got && deep && weak_on & 1) {
         int16_t known[64]; weak_known(weak_last, known);
         for (int l = 0; l < looks && !got && WEAK_NOW() < until; l++) { weak_out_t *q = &o[l ^ first]; if (q->n < 4) continue;
-            const float off = q->slip; weak_data(rec, sf, ns, q->t - 2 * off, true, q); const int s = weak_soft(sf, cr, ns, expect, known, q->p);
+            const float off = q->slip; weak_data(rec, sf, ns, q->t - 2 * off, true, q); const int s = weak_soft(sf, cr, q->have, expect, known, q->p);
             if (s >= 0) { got = s ? 3 : 2; if (!s) weak_track.cfo -= off / 64; o[0] = *q; weak_count[4 + (s > 0)]++; } }
     }
     if (got) { memcpy(d->payload, o[0].p, 8); d->have_payload = true; d->t_sfd = (int)lrintf(o[0].t) - 9 * N / 4; d->nsym = o[0].n; }
