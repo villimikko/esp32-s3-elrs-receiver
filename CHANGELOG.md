@@ -11,6 +11,7 @@ its source. The chips have separate folders; a version says which of them it cha
   with a real transmitter on any chip.
 - **ESP32-C3: 244 instead of 196 packets/s at 250 Hz** with an ESP8285 transmitter module (246 sent). That module sends a packet 17 us late every 25 ms, and the
   decoder refused those. The ESP8266 code has the same change, not tried on the board.
+- The ESP8266 version stays as a demonstration and is not developed further.
 
 **Measured with this version** (one short run each, indoors, 23 December 2026)
 
