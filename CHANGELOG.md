@@ -1,0 +1,29 @@
+# Changes
+
+Versions are `v0.x.0`: experimental, anything may still change. Each one is a [release](https://github.com/villimikko/esp32-s3-elrs-receiver/releases) with
+its source. The chips have separate folders; a version says which of them it changes. Numbers were measured indoors on one board unless stated otherwise.
+
+## v0.2.0 (23 December 2026): ESP32-S3 only
+
+**Fixed**
+- **All binding phrases work now.** With about half of them the LoRa modes received nothing, because ExpressLRS turns the signal around for those keys. Checked with
+  generated signals, not yet with a real transmitter on such a phrase. **The classic ESP32, ESP32-C3 and ESP8266 versions still have this fault.**
+- Noise can no longer become stick commands after a lost link: a single packet that fits by chance does not count.
+- The battery voltage shown on the radio was made up. Now only real telemetry is sent.
+
+**Better reception**
+- 500 Hz: 496 of about 496 packets/s when only listening, 491 while replying, strong signal.
+- Weak signals: more packets decoded at 250 Hz, slightly more at 500 Hz ([table](README.md#version-020-on-the-esp32-s3)).
+- After a loss of 5 seconds the link is back in about 0.1 s (before: up to 5 s). After the transmitter restarts it is found again in 3 to 11 s.
+
+**New**
+- Serial port like an ordinary receiver: CRSF, SBUS, SUMD, DJI RS Pro, MAVLink, DisplayPort, HoTT sensors, GPS receiver in; telemetry back to the radio.
+- Four servo outputs with failsafe, up to 16 channels, team race.
+- Settings menu on the radio, binding from the radio, Wi-Fi page for the binding phrase and for updates, status LED, button.
+- `TXAUTO 1`: answer the transmitter from every power-on. **Transmitting is still off until you turn it on.**
+
+**Not tried yet:** a flight controller, real servos, a real bind packet, an update from a phone, any range test of this version.
+
+## v0.1.0 (22 December 2026)
+
+The version of the [video](https://youtu.be/-Q_I4WU8P2A): ten modes on the ESP32-S3, 250 and 500 Hz on the classic ESP32 and ESP32-C3, 250 Hz on the ESP8266, telemetry replies.

@@ -30,7 +30,24 @@ Experimental bench firmware, not a flight or vehicle receiver. If you need a rec
 Not affiliated with ExpressLRS or Semtech. LoRa® is a registered trademark of Semtech Corporation, and parts of LoRa are covered by its patents. This project can't grant rights to them. This is a hobby experiment, not a product. If you hold rights and see a problem, please open an issue and it will be looked at first. Read
 [Safety and law](#safety-and-law) first.
 
+**Newest version: v0.2.0** (ESP32-S3). [What changed](CHANGELOG.md) · [All versions](https://github.com/villimikko/esp32-s3-elrs-receiver/releases). The video shows v0.1.0.
+
 ## Results
+
+### Version 0.2.0 on the ESP32-S3
+
+23 December 2026, one board, indoors, short runs (15 seconds to a minute), a stock ELRS 4.0 transmitter module. Every other table on this page was measured with v0.1.0 or earlier.
+
+| | 250 Hz | 500 Hz |
+|---|---:|---:|
+| Packets/s, only listening (sent: 246 and 496) | 246 | 496 |
+| Packets/s while replying | 243–246 | 491 |
+| Link back after a loss of 5 s | 0.10–0.15 s | 0.10 s |
+| Share received in artificial noise, before → v0.2.0 ¹ | -8 dB: 88 → 89 %<br>-8.5 dB: 77 → 87 %<br>-9 dB: 73 → 78 % | -4.5 dB: 94 → 95 %<br>-5.5 dB: 79 → 87 %<br>-6 dB: 63 → 65 % |
+
+¹ Mean of two rounds, both versions in turn. "Before" is a development version from the same morning, not v0.1.0. Single readings varied by up to 30 points at the weakest level.
+
+### Earlier measurements
 
 Board: Seeed XIAO ESP32-S3 Sense (the camera version; the camera is not used), stock antenna. Transmitter: an ELRS
 4.0 2.4 GHz module at 100 mW, 250 Hz mode (LoRa SF6, 812.5 kHz, coding rate 4/8, 80 hopping channels, telemetry 1:64).
@@ -80,7 +97,7 @@ FLRC decoder became faster, and not again since.<br>
 - The packet rates are for listening only. Except at 250 Hz, each reply costs at least the packet before it. In F1000, answering every telemetry
   slot (1:16) left 594 packets/s.
 - Not measured in the new modes: range, weak signals over the air, long runs.
-- Full modes: channels 5–12 are not used yet.
+- Full modes: all channels are used since v0.2.0; 8 channels checked at 333 Hz, 12 and 16 only on a PC.
 - The code was cleaned up after these measurements. They have not been repeated with this version.
 
 ### Outdoors
