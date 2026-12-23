@@ -450,6 +450,7 @@ static float dual_offs[16]; static int dual_nch;
 // 250 and 500 Hz: a new lock is on trial until packets arrive on three later hops. The SYNC channel is in the hop list three times: without a SYNC
 // packet the places are tried one after the other.
 static volatile bool probe; static volatile uint8_t probe_id; static int probe_k[3], probe_n, probe_at, probe_hop, probe_tries, probe_hops, watch_n, watch_ok; static unsigned watch_sync;
+static int64_t proof_t = -1000000, proof_first = -1000000; static unsigned proof_held;      // last packet that counted, last one that waits for a second
 static unsigned places_fixed, pattern_drops; static bool hop_full; static int hop_last, hop_cur, hop_empty, hop_lone;      // packets in this hop, empty hops before it, lone full hops
 static unsigned probe_stat[4];       // locks started, passed, next place, given up
 #ifdef ELRS_Q16CH_ADDR
@@ -869,7 +870,13 @@ static void dual_worker(void *arg) {
                 dual.t_ref += (t_sfd - pred) / 2;
                 if (dual.locked && !j.locked && type == 2 && combo.active) {       // the SYNC packet that gave the lock: it also names the telemetry ratio
                     combo.rx = (history_t){0}; combo_record(d[0].payload,n_abs,t_sfd,d[0].payload[1],j.rssi,j.snr_q4,0,true); }
-                if (dual.locked && j.locked) {
+                // After a silence noise can fit the checksum by chance. So the first packet is only noted; the second within the same time brings the link
+                // back. A SYNC packet with our full key, slot number and UID byte is proof by itself.
+                const int64_t quiet = 8 * rp->us > 100000 ? 8 * rp->us : 100000;
+                const bool sure = type == 2 && init == (int)dual.base && d[0].payload[2] == (uint8_t)n_abs && d[0].payload[5] == (uint8_t)combo.u4;
+                const bool proven = !combo.active || !dual.locked || !j.locked || sure || t_sfd - proof_t < quiet || t_sfd - proof_first < quiet;
+                if (dual.locked) { if (proven) proof_t = t_sfd; else { proof_first = t_sfd; proof_held++; good = false; dual.fail_run = fails + 1; } }
+                if (dual.locked && j.locked && proven) {
                     clock_learn(t_sfd, n_abs, true);
                     dual.valid++; if (dual.valid%8==0) clean_send(1,&j,&d[0]);
                     if (type == 2) { clean_sync_ok++; if (init == (int)dual.base) clean_sync_full++; }
