@@ -9,6 +9,12 @@ its source. The chips have separate folders; a version says which of them it cha
 - **All binding phrases on the classic ESP32, ESP32-C3 and ESP8266 too**, for receiving and for replies. Checked on a PC with each chip's own decoder: signals of
   both kinds are received equally well. Not yet tried on the boards or with a real transmitter on such a phrase.
 
+**Cooler (ESP32-S3)**
+- At 250 Hz the sensor inside the chip settled at 49 °C instead of 56 °C (same board, same place, 8 minutes per setting, same number of packets). The receiver is
+  off between recordings, only half of each packet is recorded while the signal is strong, and Wi-Fi packets are no longer handled. At 500 Hz about 1 °C, short test only.
+  The receiver's own noise did not change. `TXREST 0 100 0` turns the first two off.
+- The signal strength and signal-to-noise figures sent to the radio come from the recorded packet; the chip's own meter was wrong after replies.
+
 ## v0.2.0 (23 December 2026): ESP32-S3 only
 
 **Fixed**
