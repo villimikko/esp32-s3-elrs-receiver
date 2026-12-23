@@ -33,3 +33,11 @@ CONFIG_ESP_SDR_UART_BAUD=2000000
 
 # Frees about 5 KB of internal RAM: nothing time-critical allocates memory while the link runs.
 CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y
+
+# Not needed by the setup page (WPA2 access point), and two program slots of 960 KB must hold the program.
+# CONFIG_ESP_WIFI_ENABLE_WPA3_SAE is not set
+# CONFIG_ESP_WIFI_SOFTAP_SAE_SUPPORT is not set
+# CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_STA is not set
+# CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_SOFTAP is not set
+# CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT is not set
+# CONFIG_MBEDTLS_CERTIFICATE_BUNDLE is not set

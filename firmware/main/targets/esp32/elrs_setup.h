@@ -131,7 +131,11 @@ static const char ELRS_PAGE_FORM[] =
     "<form method=post action=/bind><label>Binding phrase<br><input name=phrase autocomplete=off autofocus></label>"
     "<p class=m>Same phrase as on your ExpressLRS transmitter. 4&ndash;6 comma-separated numbers (a raw UID) also work."
     "</p><button type=submit>Save and start receiving</button></form>"
-    "<form method=post action=/exit><p><button type=submit>Leave without changes</button></p></form></body></html>";
+    "<form method=post action=/exit><p><button type=submit>Leave without changes</button></p></form>"
+#ifdef ELRS_WIFI_UPDATE
+    "<p><a href=/update>Update the program</a></p>"
+#endif
+    "</body></html>";
 
 static void url_decode(char *s) {
     char *o = s;
@@ -185,6 +189,39 @@ static esp_err_t setup_exit(httpd_req_t *r) {
     return ESP_OK;
 }
 
+#ifdef ELRS_WIFI_UPDATE
+#include "esp_ota_ops.h"
+// New program over Wi-Fi. It goes to the other program slot, so this one stays until the new one is complete and its checksum is right. Needs a
+// partition table with two slots (partitions_ota.csv).
+static const char ELRS_PAGE_UPDATE[] =
+    "<!DOCTYPE html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Update</title></head>"
+    "<body style='font-family:sans-serif;max-width:28em;margin:2em auto;padding:0 1em'><h2>Update the program</h2><input type=file id=f accept=.bin> "
+    "<button onclick=\"let x=document.getElementById('f').files[0];if(x){o.textContent='Sending, do not switch off...';fetch('/update',{method:'POST',body:x})"
+    ".then(r=>r.text()).then(t=>o.textContent=t).catch(()=>o.textContent='Connection lost')}\">Update</button><p id=o></p><p><a href=/>Back</a></p></body></html>";
+static esp_err_t update_get(httpd_req_t *r) { httpd_resp_set_type(r, "text/html"); return httpd_resp_sendstr(r, ELRS_PAGE_UPDATE); }
+static esp_err_t update_fail(httpd_req_t *r, const char *why) { httpd_resp_set_status(r, "400 Bad Request"); httpd_resp_set_hdr(r, "Connection", "close"); httpd_resp_sendstr(r, why); return ESP_FAIL; }
+static esp_err_t update_post(httpd_req_t *r) {
+    const esp_partition_t *to = esp_ota_get_next_update_partition(NULL); esp_ota_handle_t h = 0; static char b[2048]; esp_app_desc_t d; size_t got = 0; const size_t all = r->content_len;
+    enum { HEAD = sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) };
+    if (!to) return update_fail(r, "This board has only one program slot: update it over USB.");
+    if (all < 100000 || all > to->size) return update_fail(r, "Not updated: wrong file size.");
+    while (got < all) {
+        size_t have = 0; const size_t want = all - got < sizeof b ? all - got : sizeof b; int quiet = 0;
+        while (have < want) { const int k = httpd_req_recv(r, b + have, want - have); if (k == HTTPD_SOCK_ERR_TIMEOUT && ++quiet < 4) continue; if (k <= 0) { if (h) esp_ota_abort(h); return ESP_FAIL; } have += (size_t)k; quiet = 0; }
+        if (!got) {         // the first piece names chip and program
+            const esp_image_header_t *i = (const void *)b; memcpy(&d, b + HEAD, sizeof d);
+            if (i->magic != ESP_IMAGE_HEADER_MAGIC || i->chip_id != CONFIG_IDF_FIRMWARE_CHIP_ID || d.magic_word != ESP_APP_DESC_MAGIC_WORD || strncmp(d.project_name, esp_app_get_description()->project_name, sizeof d.project_name))
+                return update_fail(r, "Not updated: this is not a program for this receiver.");
+            if (esp_ota_begin(to, all, &h) != ESP_OK) return update_fail(r, "Not updated: flash error.");
+        }
+        if (esp_ota_write(h, b, have) != ESP_OK) { esp_ota_abort(h); return update_fail(r, "Not updated: flash error."); }
+        got += have;
+    }
+    if (esp_ota_end(h) != ESP_OK || esp_ota_set_boot_partition(to) != ESP_OK) return update_fail(r, "Not updated: the file is damaged.");
+    httpd_resp_sendstr(r, "Updated. Restarting."); xTaskCreate(restart_later, "rst", 2048, NULL, 5, NULL); return ESP_OK;
+}
+#endif
+
 /* Never returns: serves the setup page, restarts after saving or after 5 minutes. */
 static void elrs_setup_run(void) {
 #ifdef ELRS_SETUP_EXTRA_HEAP
@@ -219,6 +256,10 @@ static void elrs_setup_run(void) {
     httpd_uri_t b = {.uri = "/bind", .method = HTTP_POST, .handler = setup_bind};
     httpd_uri_t x = {.uri = "/exit", .method = HTTP_POST, .handler = setup_exit};
     httpd_register_uri_handler(srv, &g); httpd_register_uri_handler(srv, &b); httpd_register_uri_handler(srv, &x);
+#ifdef ELRS_WIFI_UPDATE
+    const httpd_uri_t ug = {.uri = "/update", .method = HTTP_GET, .handler = update_get}, up = {.uri = "/update", .method = HTTP_POST, .handler = update_post};
+    httpd_register_uri_handler(srv, &ug); httpd_register_uri_handler(srv, &up);
+#endif
     {
         wifi_mode_t md; esp_wifi_get_mode(&md); uint8_t prim; wifi_second_chan_t sec; esp_wifi_get_channel(&prim, &sec);
         int8_t pw = 0; esp_wifi_get_max_tx_power(&pw);

@@ -255,6 +255,7 @@ static void elrs_replyf(const char *fmt, ...) {
 /* setup mode runs before that, with the USB driver installed */
 static inline bool elrs_s3_setup_pending(void) { uint8_t b; return usb_serial_jtag_read_bytes(&b, 1, 0) > 0; }
 #define ELRS_SETUP_PENDING() elrs_s3_setup_pending()
+#define ELRS_WIFI_UPDATE 1
 #define ELRS_SETUP_EXTRA_HEAP() heap_caps_add_region(RING_BANK_BASE, RING_BANK_END)
 #define ELRS_ACQ(n, us) acquire_iq((n), 6, (us))   /* 6 = 16 MS/s */
 #define ELRS_SAMPLES IQ_BUFFER

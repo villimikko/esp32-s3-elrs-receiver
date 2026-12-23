@@ -50,7 +50,7 @@ endif()
 if(IDF_TARGET STREQUAL "esp32s3")
     list(APPEND sources "${target_dir}/s3_fft_rnd.S" "${target_dir}/s3_unpack.S" "${target_dir}/s3_firdot.S" "${target_dir}/s3_blank.S" "${target_dir}/s3_fast_ddc.S" "${target_dir}/s3_fine.S")
     # SPEC-mode FFT; pinned submodule, the component manager stays disabled.
-    list(APPEND dependencies esp-dsp)
+    list(APPEND dependencies esp-dsp app_update esp_app_format esp_bootloader_format)
     list(APPEND fragments "${target_dir}/linker.lf")
     list(APPEND probes SAMPLE_RATE_PROBE FILTER_REGISTER_PROBE S3_RF_PROBE)
 elseif(IDF_TARGET STREQUAL "esp32c5" OR IDF_TARGET STREQUAL "esp32c6" OR IDF_TARGET STREQUAL "esp32c61")
