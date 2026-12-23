@@ -29,6 +29,10 @@ def mav(c, extra): n = c[1]; assert c[0] == 0xFD and len(c) == n + 12; return cr
 ok, i, p = mav(f["mavrc"], 124); v = [int.from_bytes(p[a:a + 2], "little") for a in [2 * k for k in range(8)] + [18 + 2 * k for k in range(8)]]
 check(ok and i == 70 and p[16] == 1 and p[17] == 0 and all(abs(v[k] - us(ch[k])) <= 1 for k in range(16)), "MAVLink RC_CHANNELS_OVERRIDE")
 ok, i, p = mav(f["mavradio"], 185); check(ok and i == 109 and p[4] == 247 and p[5] == 73 and p[6] == 80 and p[7] == 8, "MAVLink RADIO_STATUS")
+import functools, operator
+c = f["osd"]; check(c[:5] == b"$M>\x16\x96" and len(c) == 28 and functools.reduce(operator.xor, c[3:]) == 0 and c[11] == 1 and c[22] == 0, "DisplayPort status")
+c = f["gps"]; i = lambda a, b: int.from_bytes(c[a:b], "big", signed=True)
+check(sum(a == "gps" for a, b in (l for l in lines if len(l) == 2)) == 1 and c[:3] == b"\xc8\x11\x02" and crc(c[2:18], 0xD5, 8) == c[18] and abs(i(3, 7) / 1e7 - 48.1173) < 1e-6 and abs(i(7, 11) / 1e7 - 11.516667) < 1e-6 and i(11, 13) == 415 and i(13, 15) == 8440 and i(15, 17) == 1545 and c[17] == 8, "GPS sentences to a CRSF frame, wrong checksum refused")
 c = f["crsf16"]; check(bits(c[3:25]) == ch, "CRSF with all 16 channels")
 # the settings menu, read as the radio's script reads it
 def text(b, at): e = b.index(0, at); return b[at:e].decode(), e + 1

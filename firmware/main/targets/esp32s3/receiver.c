@@ -426,7 +426,7 @@ void app_main(void) {
     usb_serial_jtag_driver_config_t usb = {.tx_buffer_size = 8192, .rx_buffer_size = 8192};
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb));
     ESP_ERROR_CHECK(esp_event_loop_create_default());
-    (void)elrs_setup_check;   /* Wi-Fi setup page: does not fit in RAM next to the S3 capture ring; bind over USB */
+    (void)elrs_setup_check; if (elrs_take_setup_flag()) elrs_setup_run();       // Wi-Fi page (long press, SETUP, or from the radio): borrows the receiver's memory, restarts afterwards
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));

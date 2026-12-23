@@ -180,7 +180,8 @@ static bool ask(uint8_t type, const uint8_t *b, int n) {
     return menu_n > 5 && menu_n <= 64 && menu_out_f[1] == menu_n - 2 && menu_out_f[3] == 0xEA && menu_out_f[4] == 0xEC && crsf_crc8(menu_out_f + 2, (unsigned)menu_n - 3) == menu_out_f[menu_n - 1];
 }
 static void print_menu(void) {
-    for (int k = 0; k < M_END; k++) menu_values[k] = menu[k].lo; menu_values[M_MODEL] = 7;
+    for (int k = 0; k < M_END; k++) menu_values[k] = menu[k].lo;
+    menu_values[M_MODEL] = 7;
     uint8_t none[1] = {0}; if (ask(0x28, none, 0)) { printf("device "); for (int i = 5; i < menu_n - 1; i++) printf("%02x", menu_out_f[i]); printf("\n"); }
     for (int round = 0; round < 2; round++) for (int id = 0; id < M_END; id++) {
         printf("entry%d_%d ", round, id); int left = 1;
@@ -194,7 +195,8 @@ static void print_frame(const char *name, const uint8_t *f, int n) { printf("%s 
 static int print_frames(void) {
     uint16_t ch[16]; for (int k = 0; k < 16; k++) ch[k] = (uint16_t)(172 + k * 109); const link_info_t l = {-73, 97, 8, 27, 3}; uint8_t f[80], seq = 7;
     print_frame("crsf", f, frame_channels(ch, &l, false, f)); print_frame("crsf16", f, frame_channels(ch, &l, true, f)); print_menu(); print_frame("link", f, frame_link(&l, f)); print_frame("sbus", f, frame_sbus(ch, true, false, false, f)); print_frame("sbusfs", f, frame_sbus(ch, false, true, false, f));
-    print_frame("dji", f, frame_sbus(ch, false, false, true, f)); print_frame("sumd", f, frame_sumd(ch, false, f)); print_frame("mavrc", f, mavlink_channels(&seq, 255, 1, ch, f)); print_frame("mavradio", f, mavlink_radio(&seq, 255, &l, 80, f)); return 0;
+    print_frame("dji", f, frame_sbus(ch, false, false, true, f)); print_frame("sumd", f, frame_sumd(ch, false, f)); print_frame("mavrc", f, mavlink_channels(&seq, 255, 1, ch, f)); print_frame("osd", f, frame_displayport(150, true, f)); { static const char t[] = "$GPVTG,084.4,T,077.8,M,022.4,N,041.5,K*4A\r\n$GPGGA,12$GPGGA,123519,4807.038,N,01131.000,W,1,08,0.9,545.4,M,46.9,M,,*54\r\n$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n"; static gps_t gps; for (const char *c = t; *c; c++) { const int n = gps_byte(&gps, *c, f); if (n) print_frame("gps", f, n); } }
+    print_frame("mavradio", f, mavlink_radio(&seq, 255, &l, 80, f)); return 0;
 }
 int main(int argc, char **argv) {
     (void)argv; if (argc > 1) return print_frames();

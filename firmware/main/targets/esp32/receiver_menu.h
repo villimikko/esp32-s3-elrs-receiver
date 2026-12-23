@@ -9,7 +9,7 @@ enum { M_PROTO=1, M_FAILSAFE, M_TARGET, M_SOURCE, M_TEAM, M_TEAM_CH, M_TEAM_POS,
 enum { T_U8=0, T_U16=2, T_SELECT=9, T_FOLDER=11, T_INFO=12, T_COMMAND=13 };
 static const struct { uint8_t type, parent; uint16_t lo, hi; const char *name, *opts; } menu[M_END] = {
     [0]={T_FOLDER,0,0,0,"",""},
-    [M_PROTO]={T_SELECT,0,0,8,"Protocol","CRSF;Inverted CRSF;SBUS;Inverted SBUS;SUMD;DJI RS Pro;;MAVLink;Off"},
+    [M_PROTO]={T_SELECT,0,0,10,"Protocol","CRSF;Inverted CRSF;SBUS;Inverted SBUS;SUMD;DJI RS Pro;;MAVLink;DisplayPort;GPS;Off"},
     [M_FAILSAFE]={T_SELECT,0,0,1,"SBUS failsafe","No Pulses;Last Pos"},
     [M_TARGET]={T_U8,0,1,255,"Target SysID",""}, [M_SOURCE]={T_U8,0,1,255,"Source SysID",""},
     [M_TEAM]={T_FOLDER,0,0,0,"Team Race",""},

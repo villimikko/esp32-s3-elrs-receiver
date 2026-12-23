@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The receiver's serial port, as on an ordinary ELRS receiver: channels out (CRSF, SBUS, SUMD, DJI RS Pro, MAVLink), telemetry in, and messages from the radio.
+// The receiver's serial port, as on an ordinary ELRS receiver: channels out (CRSF, SBUS, SUMD, DJI RS Pro, MAVLink, DisplayPort), telemetry or a GPS receiver in, and messages from the radio.
 // Pads D6 (GPIO43, out) and D7 (GPIO44, in) of the XIAO. Off until TXSER sets a protocol. One task on core 1, below the decoder, does all of it.
 #pragma once
 #include "driver/uart.h"
@@ -8,7 +8,7 @@
 #include "serial_frames.h"
 #include "outputs.h"
 #include "receiver_menu.h"
-enum { SER_CRSF, SER_CRSF_INV, SER_SBUS, SER_SBUS_INV, SER_SUMD, SER_DJI, SER_HOTT, SER_MAVLINK, SER_OFF=255 };       // numbers as in ELRS
+enum { SER_CRSF, SER_CRSF_INV, SER_SBUS, SER_SBUS_INV, SER_SUMD, SER_DJI, SER_HOTT, SER_MAVLINK, SER_DISPLAYPORT, SER_GPS, SER_OFF=255 };       // numbers as in ELRS (HoTT is not made)
 #define SER_PORT UART_NUM_1
 enum { SER_TX=43, SER_RX=44, MAV_BUF=1024, TLM_SLOTS=8 };
 static uint8_t ser_proto=SER_OFF, ser_last_pos, ser_source=255, ser_target=1; static volatile bool ser_again; static bool ser_open, ser_loop; static uint8_t ser_now=SER_OFF;
@@ -67,7 +67,7 @@ static void ser_configure(void) {
     if (ser_open) { uart_driver_delete(SER_PORT); gpio_reset_pin((gpio_num_t)SER_TX); gpio_reset_pin((gpio_num_t)SER_RX); ser_open=false; }
     const uint8_t p=ser_now=ser_proto; if (p==SER_OFF || p==SER_HOTT) return;
     const bool sbus=p==SER_SBUS || p==SER_SBUS_INV || p==SER_DJI, inv=p==SER_CRSF_INV || p==SER_SBUS || p==SER_DJI;       // SBUS is inverted by nature
-    const uart_config_t c={.baud_rate=sbus ? 100000 : p==SER_SUMD ? 115200 : p==SER_MAVLINK ? 460800 : (int)ser_baud,.data_bits=UART_DATA_8_BITS,
+    const uart_config_t c={.baud_rate=sbus ? 100000 : p==SER_SUMD || p==SER_DISPLAYPORT || p==SER_GPS ? 115200 : p==SER_MAVLINK ? 460800 : (int)ser_baud,.data_bits=UART_DATA_8_BITS,
         .parity=sbus ? UART_PARITY_EVEN : UART_PARITY_DISABLE,.stop_bits=sbus ? UART_STOP_BITS_2 : UART_STOP_BITS_1,.source_clk=UART_SCLK_DEFAULT};
     if (uart_driver_install(SER_PORT,512,512,0,NULL,0)!=ESP_OK || uart_param_config(SER_PORT,&c)!=ESP_OK) return;
     esp_rom_gpio_connect_in_signal(GPIO_MATRIX_CONST_ONE_INPUT,U0RXD_IN_IDX,false);       // these pads were the second command port: no commands from the flight controller
@@ -81,7 +81,8 @@ static void ser_receive(crsf_stream_t *s) {
     uint8_t b[64]; int n;
     while ((n=uart_read_bytes(SER_PORT,b,sizeof b,0))>0) {
         ser_in_bytes+=(unsigned)n;
-        if (ser_now==SER_MAVLINK) {
+        if (ser_now==SER_GPS) { static gps_t gps; uint8_t f[64]; for (int k=0; k<n; k++) { const int len=gps_byte(&gps,(char)b[k],f); if (len) { ser_in_frames++; tlm_put(f,len); } } }
+        else if (ser_now==SER_MAVLINK) {
             if (mav_buf && !out_lost) { portENTER_CRITICAL(&tlm_mux); for (int k=0; k<n; k++) { if (mav_in-mav_out<MAV_BUF) mav_buf[mav_in++%MAV_BUF]=b[k]; else ser_mav_lost++; } portEXIT_CRITICAL(&tlm_mux); }
         } else if (ser_now==SER_CRSF || ser_now==SER_CRSF_INV) for (int k=0; k<n; k++) {
             const int len=crsf_byte(s,b[k]); if (!len) continue;
@@ -96,12 +97,28 @@ static void ser_receive(crsf_stream_t *s) {
         }
     }
 }
+// The XIAO's BOOT button and yellow LED, as on an ordinary receiver. Button for 1 to 4 s: bind mode, longer: Wi-Fi page. Not while armed.
+// LED: on: link; slow blinking: searching; two quick blinks: bind mode; quick blinking while the button is held long enough.
+static void ser_button_led(uint32_t now) {
+    static bool ready; static uint32_t down; static int shown=-1;
+    if (!ready) { ready=true; const gpio_config_t b={.pin_bit_mask=1ull<<0,.mode=GPIO_MODE_INPUT,.pull_up_en=GPIO_PULLUP_ENABLE}, l={.pin_bit_mask=1ull<<21,.mode=GPIO_MODE_OUTPUT}; gpio_config(&b); gpio_config(&l); }
+    const bool pressed=!gpio_get_level(GPIO_NUM_0), armed=chan_armed && !out_lost;
+    if (pressed && !down) down=now|1;
+    const uint32_t held=down ? now-down : 0;
+    if (!pressed && down) {
+        down=0;
+        if (!armed && held>=4000) { elrs_set_setup_flag(1); esp_restart(); }
+        if (!armed && held>=1000 && bind_store!=3) bind_start();
+    }
+    const uint32_t t=now%1000; const int on=held>=4000 ? t%100<50 : held>=1000 ? t%250<125 : bind_run ? t<80 || (t>=200 && t<280) : !out_lost ? 1 : t<100;
+    if (on!=shown) { shown=on; gpio_set_level(GPIO_NUM_21,!on); }
+}
 static void ser_run(void *arg) {
     (void)arg; static crsf_stream_t in; unsigned seen=0; uint32_t t_rc=0, t_link=0; bool ever=false;
     for (;;) {
         ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(3));
         if (ser_again) { ser_again=false; ser_configure(); in.n=0; }
-        ser_uplink();
+        ser_uplink(); ser_button_led(out_clock());
         if (bind_at && (int32_t)(out_clock()-bind_at)>=0) { ELRS_REPLY("TXS going to bind mode\n"); vTaskDelay(20); bind_start(); }
         if (!ser_open) continue;
         ser_receive(&in);
@@ -114,6 +131,7 @@ static void ser_run(void *arg) {
             break;
         case SER_SBUS: case SER_SBUS_INV: case SER_DJI: if (ever && now-t_rc>=9 && (!lost || ser_last_pos)) { n=frame_sbus(ch,!fresh,lost,ser_now==SER_DJI,f); t_rc=now; } break;
         case SER_SUMD: if (ever && now-t_rc>=10 && (!lost || ser_last_pos)) { n=frame_sumd(ch,false,f); t_rc=now; } break;
+        case SER_DISPLAYPORT: if (now-t_rc>=100) { const bool a=chan_armed && !lost; uart_write_bytes(SER_PORT,f,(size_t)frame_displayport(101,a,f)); n=frame_displayport(150,a,f); t_rc=now; } break;
         case SER_MAVLINK:
             if (fresh && now-t_rc>=10) { n=mavlink_channels(&ser_seq,ser_source,ser_target,ch,f); t_rc=now; }
             break;
@@ -136,7 +154,7 @@ static bool menu_hidden(int id) { return menu_mav(id) && ser_proto!=SER_MAVLINK;
 static int menu_get(int id) {
     const out_cfg_t c=out_cfg[menu_out];
     switch (id) {
-    case M_PROTO: return ser_proto==SER_OFF ? 8 : ser_proto; case M_FAILSAFE: return ser_last_pos; case M_TARGET: return ser_target; case M_SOURCE: return ser_source;
+    case M_PROTO: return ser_proto==SER_OFF ? 10 : ser_proto; case M_FAILSAFE: return ser_last_pos; case M_TARGET: return ser_target; case M_SOURCE: return ser_source;
     case M_TEAM_CH: return team_ch-5; case M_TEAM_POS: return team_pos; case M_OUT_N: return menu_out+1; case M_OUT_PAD: return c.ch ? c.gpio : 0; case M_OUT_CH: return c.ch ? c.ch : 1;
     case M_OUT_INV: return c.reverse; case M_OUT_ARM: return c.ch ? c.arm : 1; case M_OUT_FS: return c.fs_us!=0; case M_OUT_POS: return c.fs_us ? c.fs_us : 1500;
     case M_STORE: return bind_store; case M_BIND: return elrs_on_loan() ? 2 : 0; case M_MODEL: return elrs_model;
@@ -146,7 +164,7 @@ static int menu_get(int id) {
 static bool menu_set(int id, int v) {
     out_cfg_t c=out_cfg[menu_out];
     switch (id) {
-    case M_PROTO: if (v==SER_HOTT) return false; ser_set(v==8 ? SER_OFF : (uint8_t)v); return true;
+    case M_PROTO: if (v==SER_HOTT) return false; ser_set(v==10 ? SER_OFF : (uint8_t)v); return true;
     case M_FAILSAFE: ser_last_pos=(uint8_t)v; return cfg_u8("serfs",ser_last_pos);
     case M_TARGET: ser_target=(uint8_t)v; return cfg_u8("mavdst",ser_target); case M_SOURCE: ser_source=(uint8_t)v; return cfg_u8("mavsrc",ser_source);
     case M_TEAM_CH: team_ch=(uint8_t)(v+5); return cfg_u8("teamch",team_ch); case M_TEAM_POS: team_pos=(uint8_t)v; return cfg_u8("teampos",team_pos);
@@ -180,6 +198,6 @@ static bool ser_command(const char *l) {
     if (sscanf(l,"TXSERLOOP %d",&v)==1) { ser_loop=v!=0; ser_again=true; ELRS_REPLY("TXOK loop\n"); return true; }
     if (sscanf(l,"TXSERFS %d",&v)==1) { ser_last_pos=v!=0; ELRS_REPLY(cfg_u8("serfs",ser_last_pos) ? "TXOK saved\n" : "TXERR nvs\n"); return true; }
     if (!strncmp(l,"TXSERIN ",8)) { uint8_t b[60]; int n=0; unsigned x; for (l+=8; n<60 && sscanf(l,"%2x",&x)==1; l+=2) b[n++]=(uint8_t)x; if (ser_open && ser_loop) uart_write_bytes(SER_PORT,b,(size_t)n); ELRS_REPLY("TXOK bytes=%d\n",n); return true; }
-    if (sscanf(l,"TXSER %d",&v)==1) { if (v!=-1 && (v<0 || v>SER_MAVLINK || v==SER_HOTT)) ELRS_REPLY("TXERR protocol\n"); else { ser_set(v<0 ? SER_OFF : (uint8_t)v); ELRS_REPLY("TXOK saved\n"); } return true; }
+    if (sscanf(l,"TXSER %d",&v)==1) { if (v!=-1 && (v<0 || v>SER_GPS || v==SER_HOTT)) ELRS_REPLY("TXERR protocol\n"); else { ser_set(v<0 ? SER_OFF : (uint8_t)v); ELRS_REPLY("TXOK saved\n"); } return true; }
     return false;
 }

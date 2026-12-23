@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The formats a receiver speaks on its serial port, made like ExpressLRS 4.0 does: CRSF, SBUS, SUMD, DJI RS Pro and MAVLink. Also builds on a PC (tests/).
+// The formats a receiver speaks on its serial port, made like ExpressLRS 4.0 does: CRSF, SBUS, SUMD, DJI RS Pro, MAVLink, and for video links DisplayPort. Reads GPS
+// receivers (NMEA). Also builds on a PC (tests/).
 // Each frame_... function writes one frame and returns its length. Channels in CRSF units (channels.h).
 #pragma once
 #include <stdint.h>
@@ -51,6 +52,43 @@ static int mavlink_channels(uint8_t *seq, uint8_t sys, uint8_t target, const uin
 }
 static int mavlink_radio(uint8_t *seq, uint8_t sys, const link_info_t *l, int room, uint8_t *out) {      // RADIO_STATUS: room in percent slows the sender down
     const uint8_t b[9] = {0, 0, 0, 0, (uint8_t)(l->lq * 255 / 100), (uint8_t)-l->rssi, (uint8_t)room, (uint8_t)l->snr, 0}; return frame_mavlink(seq, sys, 68, 109, 185, b, 9, out);
+}
+static int frame_displayport(uint8_t id, bool armed, uint8_t *out) {      // MSP_STATUS (101) or MSP_STATUS_EX (150): tells the video transmitter whether we are armed
+    memset(out, 0, 28); out[0] = '$'; out[1] = 'M'; out[2] = '>'; out[3] = 22; out[4] = id; out[11] = armed; out[21] = 1; out[22] = !armed;
+    for (int k = 3; k < 27; k++) out[27] ^= out[k];
+    return 28;
+}
+// NMEA text from a GPS receiver, byte by byte. Returns the length of a CRSF GPS frame in `out` after each GGA sentence (position); speed and course come from VTG.
+typedef struct { char s[100]; int n; int32_t lat, lon, alt, speed, course; int sats; } gps_t;      // 1e-7 degrees, 0.01 m, 0.01 km/h, 0.01 degrees
+static int64_t nmea_number(const char *t, int decimals) {
+    int64_t v = 0; const bool neg = *t == '-'; if (neg) t++;
+    while (*t >= '0' && *t <= '9') v = v * 10 + *t++ - '0';
+    if (*t == '.') t++; else t = "";
+    while (decimals-- > 0) { v *= 10; if (*t >= '0' && *t <= '9') v += *t++ - '0'; }
+    return neg ? -v : v;
+}
+static int32_t nmea_angle(const char *t, const char *side) {       // DDMM.MMMM
+    const int64_t v = nmea_number(t, 7), deg = v / 1000000000, r = deg * 10000000 + (v - deg * 1000000000) / 60; return (int32_t)(*side == 'S' || *side == 'W' ? -r : r);
+}
+static int gps_byte(gps_t *g, char in, uint8_t *out) {
+    if (in == '$') g->n = 0;
+    if (g->n < (int)sizeof g->s) g->s[g->n++] = in;
+    if (in != '\n') return 0;
+    int n = g->n; g->n = 0; char *s = g->s; const char *f[20]; int c = 0; uint8_t sum = 0;
+    if (n >= (int)sizeof g->s || n < 10 || s[0] != '$') return 0;
+    int star = 1; while (star < n && s[star] != '*') sum ^= (uint8_t)s[star++];
+    if (star + 3 > n) return 0;
+    int want = 0; for (int k = 1; k < 3; k++) { const char h = s[star + k]; want = want * 16 + (h >= 'a' ? h - 'a' + 10 : h >= 'A' ? h - 'A' + 10 : h - '0'); }
+    if (want != sum) return 0;
+    s[star] = 0; f[c++] = s; for (int k = 0; k < star; k++) if (s[k] == ',') { s[k] = 0; if (c < 20) f[c++] = s + k + 1; }
+    const char *kind = strlen(s) == 6 ? s + 3 : "";
+    if (!strcmp(kind, "VTG") && c > 7) { g->course = (int32_t)nmea_number(f[1], 2); g->speed = (int32_t)nmea_number(f[7], 2); return 0; }
+    if (strcmp(kind, "GGA") || c < 10) return 0;
+    g->lat = nmea_angle(f[2], f[3]); g->lon = nmea_angle(f[4], f[5]); g->sats = (int)nmea_number(f[7], 0); g->alt = (int32_t)nmea_number(f[9], 2);
+    const int h = g->alt / 100 + 1000, v = g->speed / 10; uint8_t b[15];
+    for (int k = 0; k < 4; k++) { b[k] = (uint8_t)((uint32_t)g->lat >> (24 - 8 * k)); b[4 + k] = (uint8_t)((uint32_t)g->lon >> (24 - 8 * k)); }
+    b[8] = (uint8_t)(v >> 8); b[9] = (uint8_t)v; b[10] = (uint8_t)(g->course >> 8); b[11] = (uint8_t)g->course; b[12] = (uint8_t)(h >> 8); b[13] = (uint8_t)h; b[14] = (uint8_t)g->sats;
+    return frame_crsf(0x02, b, 15, out);
 }
 // Finds CRSF frames in a stream of bytes. Returns the length when `in` completed a valid frame in s->b.
 typedef struct { uint8_t b[64]; int n; } crsf_stream_t;
