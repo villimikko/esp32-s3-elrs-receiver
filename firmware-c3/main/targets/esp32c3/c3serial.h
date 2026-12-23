@@ -68,7 +68,7 @@ static bool run_query(const char *l) {
     if (!strcmp(l, "RUN?")) { run_status(); return true; }
     if (!strcmp(l, "TXSERCH?")) { run_say("TXS channels us"); for (int k = 0; k < CHANNELS; k++) run_say(" %d", R.sticks ? crsf_us(R.chan[k]) : 0); run_say(" failsafe=%d hybrid=%d power=%d\n", !R.ok, R.hybrid, R.power); return true; }
     if (!strcmp(l, "TXSER?")) { run_say("TXS serial proto=%d open=%d loop=%d frames=%u full=%u | loop: sent=%lu back=%lu same=%d crsf ok=%lu\n", S.proto == SER_OFF ? -1 : S.proto, S.open, S.loop, S.frames, S.full, S.sent, S.got, S.sent == S.got && S.sent_sum == S.got_sum, S.crc_ok); return true; }
-    if (sscanf(l, "RUNGAP %d %d", &v, &w) >= 1 && v > 0 && v <= 30000) { R.deaf = true; R.deaf_ms = run_ms() + (uint32_t)v; if (w) { R.at.t += 123456; R.at.n += 77; } run_say("OK gap\n"); return true; }
+    if (sscanf(l, "RUNGAP %d %d", &v, &w) >= 1 && v > 0 && v <= 60000) { R.deaf = true; R.deaf_ms = run_ms() + (uint32_t)v; if (w) { R.at.t += 123456; R.at.n += 77; } run_say("OK gap\n"); return true; }
     return false;
 }
 static bool run_pump(void) {

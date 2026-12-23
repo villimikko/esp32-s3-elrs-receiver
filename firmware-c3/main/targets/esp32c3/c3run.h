@@ -9,7 +9,7 @@ enum { RUN_FAILSAFE = 500, RUN_LOST = 150, HOLD_FOR = 12000, HOLD_EVERY = 50 }; 
 typedef struct { uint32_t t; int perf, frac, n, idx, c16, rate; } place_t;            // where the link is: time of slot n's first down-chirp, interval in 1/64 cycles, hop, frequency offset
 static struct {
     place_t at; int state, perf_mean, cals, csum, guess; uint32_t last_ms, hold_ms, since, deaf_ms, cut_ms, busy_max, late; int next, lost_ms, turn, centre;      // state 0 searching, 1 locked, 2 searching with the old place kept
-    bool deaf, hybrid, stop, seen, fresh, ok; unsigned packets, sticks, locks, back, losses, failsafes, changes, catches, places, hits, sec_n, sec_i, first_ms, ctrl_ms, relock; int32_t hit_n; uint32_t hit_ms, up_ms;
+    bool deaf, hybrid, stop, fresh, ok; unsigned packets, sticks, locks, back, losses, failsafes, changes, catches, places, hits, sec_n, sec_i, first_ms, ctrl_ms, relock; int32_t hit_n; uint32_t hit_ms, up_ms;
     uint16_t chan[CHANNELS]; uint8_t power; link_info_t link; gate_t gate;
 } R;
 static inline uint32_t run_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
@@ -137,7 +137,7 @@ static void run_search(void) {
 }
 // A good packet in its slot.
 static void run_packet(const lora_pkt_t *o, bool repaired) {
-    const place_t *p = &R.at; const uint32_t now = run_ms(); R.last_ms = now; R.packets++; R.sec_n++; R.seen = true;
+    const place_t *p = &R.at; const uint32_t now = run_ms(); R.last_ms = now; R.packets++; R.sec_n++;
     if ((o->p[0] & 3) == 2 && o->p[3] != rp->code) {                  // SYNC packets before a change name the new rate
         for (unsigned i = 0; i < sizeof elrs_rates / sizeof *elrs_rates; i++) if (elrs_rates[i].code == o->p[3]) R.next = elrs_rates[i].hz;
         return;
