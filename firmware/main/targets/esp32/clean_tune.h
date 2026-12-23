@@ -100,11 +100,18 @@ static uint32_t clean_sig;      // clean_sig: mean |I|+|Q| before the noise
 static RTC_NOINIT_ATTR int16_t clean_nmem[CLEAN_NT]; static int16_t *clean_ntab;       // slow memory of the sleep unit: nothing else needs it
 static uint32_t clean_rnd=0x12345678u;
 static inline uint32_t clean_rand(void) { uint32_t r=clean_rnd; r^=r<<13; r^=r>>17; r^=r<<5; return clean_rnd=r; }
-static void clean_noise_table(int rms) {       // sum of four uniform bytes has rms 147.8
-    clean_ntab=clean_nmem;
-    for (int i=0; clean_ntab && i<CLEAN_NT; i++) {
-        const uint32_t u=clean_rand(); int v=((int)((u&255)+(u>>8&255)+(u>>16&255)+(u>>24))-510)*rms/148;
-        clean_ntab[i]=v>32767 ? 32767 : v<-32768 ? -32768 : v;
+// The noise goes in after the channel filter, so it must look filtered too: white noise there would also have a part outside the channel, which
+// the decoder folds in, and made every decoder look about 2 dB worse than it is. Same density inside the channel as white noise of `rms`.
+static inline int clean_white(uint32_t k) {     // the k-th value, rms 147.8 (sum of four bytes)
+    k=(k^clean_rnd)*0x9e3779b1u; k^=k>>15; k*=0x85ebca77u; k^=k>>13; k*=0xc2b2ae3du; k^=k>>16; return (int)((k&255)+(k>>8&255)+(k>>16&255)+(k>>24))-510;
+}
+static void clean_noise_table(int rms) {
+    enum { H=15 }; float h[2*H+1], sum=0;       // low-pass at a quarter of 1.625 MS/s, Hann window
+    for (int k=-H; k<=H; k++) { const float a=k ? sinf(1.5707963f*k)/(3.1415927f*k) : .5f; h[k+H]=a*(.5f+.5f*cosf(3.1415927f*k/(H+1))); sum+=h[k+H]; }
+    clean_rand(); clean_ntab=clean_nmem;
+    for (int i=0; i<CLEAN_NT; i++) {
+        float v=0; for (int k=-H; k<=H; k++) if (k==0 || k&1) v+=h[k+H]*clean_white((uint32_t)(i+2*k)&(CLEAN_NT-1));
+        v*=rms/(147.8f*sum); clean_ntab[i]=v>32767 ? 32767 : v<-32768 ? -32768 : (int16_t)lrintf(v);
     }
 }
 int dsps_add_s16_aes3(const int16_t *,const int16_t *,int16_t *,int,int,int,int,int);
@@ -116,9 +123,11 @@ static void clean_disturb(int16_t *x, int n) {
     if (!clean_ntab || (!clean_noise && !clean_burst_us)) return;
     int b0=0, b1=n;
     if (clean_burst_us) { const int len=clean_burst_us*13/8; b0=(int)(clean_rand()%(3008+len))-len; b1=b0+len; if (b0<0) b0=0; if (b1>n) b1=n; }   // same odds for both methods
-    for (int i=b0&~7; i<b1; i+=64) {                           // 64 samples at a time from a random place in the table
+    unsigned from=0;
+    for (int i=b0&~7, k=0; i<b1; i+=64, k++) {                 // half the table in one piece, then a new random place
+        if (!(k&7)) from=clean_rand()%(CLEAN_NT/2)&~1u;
         const int m=n-i<64 ? n-i : 64;
-        int16_t part[128] __attribute__((aligned(16))); memcpy(part,clean_ntab+(clean_rand()%(CLEAN_NT-128)&~1u),2*2*m);
+        int16_t part[128] __attribute__((aligned(16))); memcpy(part,clean_ntab+from+128*(k&7),2*2*m);
         dsps_add_s16_aes3(x+2*i,part,x+2*i,2*m,1,1,1,0);
     }
 }

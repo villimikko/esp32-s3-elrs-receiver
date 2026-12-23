@@ -460,7 +460,7 @@ extern int16_t *dsps_fft_w_table_sc16;
 static void fine_mul(const int16_t *q, const int16_t *r, int16_t *b, int n4, int sh) { slow_mul(q, r, b, n4, sh, false); }
 static void fine_fft(int16_t *x, int n) { s3_fft2r_sc16_rnd(x, n, dsps_fft_w_table_sc16); }
 static const fine_mem_t fine_mem = {FINE_MEM, FINE_MEM + 256, (int32_t *)(void *)(FINE_MEM + 512), (const uint16_t *)(FINE_MEM + 640), fine_fft, fine_mul};
-static fine_track_t fine_track; static int fine_on = 1, fine_sf, fine_bad; static unsigned fine_ok, fine_miss, fine_look[3], fine_listed, fine_moves; static float fine_e[3]; static int64_t fine_full_time; static int fine_list = 1;
+static fine_track_t fine_track; static int fine_on = 1, fine_sf, fine_bad; static unsigned fine_ok, fine_miss, fine_look[3], fine_listed, fine_moves; static float fine_e[3]; static int64_t fine_full_time; static int fine_list = 1, fine_wide = 3;
 static void fine_setup(int sf) {
     if (fine_sf == sf) return;
     const int M = 1 << sf, N = 2 * M; uint16_t *const rv = (uint16_t *)(FINE_MEM + 640);
@@ -638,9 +638,10 @@ static void dual_worker(void *arg) {
                             if (look == 1 && combo.rx.denom && !(j.n_slot & (combo.rx.denom - 1))) break;       // the transmitter listens in this slot
                             const bool lost = look == 1 && tfix < -(2 << rp->sf);          // recorded too late for the reference chirps: predicted time, then later ones
                             fine_flags = look == 2 ? keep : keep | (lost ? 160 : 32);
-                            fine_decode(&fine_mem, qch, nyc, rp->sf, rp->cr, 8, lost ? tfix + (int)lrintf(fine_track.dt) : tfix, look == 1 ? (rp->sf == 5 ? 44 : 72) : R250_WIN_NARROW + 2, fine_track.cfo, &fo);
+                            fine_decode(&fine_mem, qch, nyc, rp->sf, rp->cr, 8, lost ? tfix + (int)lrintf(fine_track.dt) : tfix, (look == 1 || look >= fine_wide) ? (rp->sf == 5 ? 44 : 72) : R250_WIN_NARROW + 2, fine_track.cfo, &fo);
+                            uint8_t first[8];
                             for (int m = 0; m < (lost ? 16 : look == 2 && fine_list ? 8 : 1) && !fine; m++) {
-                                const int shift = m < 13 ? -m : m - 12; uint8_t first[8];
+                                const int shift = m < 13 ? -m : m - 12;
                                 if (m && lost) fine_words(&fo, rp->sf, 8, shift);
                                 else if (m) { if (m == 1) memcpy(first, fo.p, 8); else memcpy(fo.p, first, 8); uint8_t t[8]; fine_try(&fo, 16, m, t); memcpy(fo.p, t, 8); }
                                 const int ini = elrs_ota4_solve_init(fo.p);
