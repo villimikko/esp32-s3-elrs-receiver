@@ -395,7 +395,7 @@ static bool elrs_fhss_command(const char *line) {
  * ------------------------------------------------------------------------------------------- */
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
-typedef struct { int buf; int late; int early; bool whole;
+typedef struct { int buf; int late; int early; bool whole, held;      // held: at the place of the lost lock (hold.h)
                  bool slow, pipe; int wide, cand, ch;      // clean_stream.h: two at a time; time window, trial place in the hop list or -1, channel
                  bool search;                               // the packet time is known only roughly: look for the start
                   int64_t t0; int32_t n_slot; float off; unsigned ncap; bool locked; bool ring; int exp_idx;
@@ -429,7 +429,8 @@ typedef struct {
 static elrs_dual_t dual;
 static int8_t *dual_buf[2];
 // The idle task must run now and then (task watchdog, 5 s). Waiting for the next tick takes up to 1 ms and often costs a packet: once a second is enough.
-static void idle_turn(void) { static int64_t last; const int64_t now = esp_timer_get_time(); if (now - last > 1000000) { last = now; vTaskDelay(1); } }
+static int lost_why;          // lost.h
+static void idle_turn(int every) { static int64_t last; const int64_t now = esp_timer_get_time(); if (now - last > every) { last = now; vTaskDelay(1); lost_why = 3; } }
 static int8_t *dual_hi; static unsigned dual_split = 16380;
 static QueueHandle_t dual_jobs, dual_free;
 static float dual_offs[16]; static int dual_nch;
@@ -475,6 +476,8 @@ static void fine_setup(int sf) {
     fine_cos_ok = false; fine_sf = sf; fine_track = (fine_track_t){0}; fine_bad = 0;
 }
 #endif
+#include "lost.h"
+#include "hold.h"
 #include "clean_cmd.h"
 static int clean_ny;
 // Recorded channel signal (int16 I/Q, 1.625 MS/s) with what the decoder made of it. For local analysis only.
@@ -507,7 +510,7 @@ static void clock_learn(int64_t t, int32_t n, bool locked) {        // t: measur
     if (!locked || code != rp->code || n <= clock_n || got > 8000000 || got - want > 2000 || want - got > 2000) { clock_at = t; clock_n = n; code = rp->code; return; }
     if (got < 2000000) return;
     const float d = (float)(got - want) / (float)want;
-    if (fabsf(d) < 150e-6f) clock_diff = d;
+    if (fabsf(d) < 150e-6f) { if (clock_seen >= 0 && fabsf(d - clock_diff) < 4e-6f) { clock_seen++; clock_diff += (d - clock_diff) / 2; } else { clock_seen = 0; clock_diff = d; } }
     clock_at = t; clock_n = n;
 }
 static void dual_worker(void *arg) {
@@ -529,7 +532,7 @@ static void dual_worker(void *arg) {
             if (!ny) { int b = 1; if (!j.pipe) xQueueSend(dual_free, &b, portMAX_DELAY); b = j.buf; xQueueSend(dual_free, &b, portMAX_DELAY); continue; }
             j.ny = ny; j.t0 = stream_c[j.buf].t0; j.rssi = stream_c[j.buf].rssi; j.snr_q4 = stream_c[j.buf].snr_q4; j.late = stream_c[j.buf].late; j.latency = 0;
         }
-        int64_t tb = esp_timer_get_time();
+        int64_t tb = esp_timer_get_time(); const int64_t plain0 = clean_plain_time;
         if (dual.r250) { cfg.sf = rp->sf; cfg.cr = rp->cr; }
         const int8_t *iq = j.raw ? j.raw : dual_buf[j.buf];
         elrs_lora_decode_t d[1];
@@ -653,7 +656,7 @@ static void dual_worker(void *arg) {
                             const bool lost = look == 1 && tfix < -(2 << rp->sf);          // recorded too late for the reference chirps: predicted time, then later ones
                             if (look == 2) { fine_turn = turn0; fine_time = time0; }       // from the look with the same window
                             fine_flags = look == 2 ? (fine_wide > 2 ? keep | 256 : keep) : keep | (lost ? 160 : 32);
-                            const int64_t f0 = esp_timer_get_time(); fine_decode(&fm, qch, nyc, rp->sf, rp->cr, 8, lost ? tfix + (int)lrintf(fine_track.dt) : tfix, (look == 1 || look >= fine_wide) ? (rp->sf == 5 ? 44 : 72) : R250_WIN_NARROW + 2, fine_track.cfo, &fo);
+                            const int64_t f0 = esp_timer_get_time(); fine_decode(&fm, qch, nyc, rp->sf, rp->cr, 8, lost ? tfix + (int)lrintf(fine_track.dt) : look == 1 && rp->sf == 5 ? tfix + 30 : tfix, (look == 1 || look >= fine_wide) ? (rp->sf == 5 ? 44 : 72) : R250_WIN_NARROW + 2, fine_track.cfo, &fo);
                             if (!look) { turn0 = fine_turn; time0 = fine_time; }
                             uint8_t first[8]; const bool all = look == 2;
                             if (all && rp->sf < 7) { fine_us = (int)(esp_timer_get_time() - f0); fine_rounds++; }        // the whole full decode
@@ -799,12 +802,23 @@ static void dual_worker(void *arg) {
         if (got && (init < 0 || (unsigned)(init >> 8) != dual.crc_hi)) got = false;
         if (got) dual.dbg_crc++;
         bool good = false;
-        if (!got) {
+        if (j.held) {
+            if (got && (d[0].payload[0] & 3) == 2 && d[0].payload[2] != (uint8_t)j.n_slot) got = false;
+            hold_result(got, j.n_slot, j.t0 + (int64_t)(d[0].t_sfd / SPS));
+            if (!dual.locked) clean_plain_time = plain0;            // a single one proves nothing
+        } else if (!got) {
             if (j.locked) { dual.misses++; clean_send(0,&j,&d[0]); }
+            if (j.locked && !j.slow) {
+                const int denom = combo.rx.denom;
+                if (j.late > 20) lost.begun++;
+                if (denom && !(j.n_slot & (denom - 1))) lost.tlm++;
+                else { if (lost_level * 4 < lost_usual) lost.quiet++; else if (j.whole) lost.whole++; else lost.half++;
+                    lost_mark(j.n_slot, combo_channel(j.n_slot, dual.n_ref, dual.idx_ref)); }
+            }
             if (dual.r250 && !sfd_only_hit && dual.phase) {
                 /* lost: re-acquire after a run of failures (unlocked) or 1 s of failures (locked) */
                 if (++dual.fail_run > (dual.locked ? 250u : (rp->slow == 1 && !dual.nonce_stage ? 82u << rp->hop : rp->slow ? 13u << rp->hop : (unsigned)clean_acq_fails))) {
-                    portENTER_CRITICAL(&dual.mux);
+                    portENTER_CRITICAL(&dual.mux); hold_keep();
                     combo.rx = (history_t){0}; dual.phase = false; dual.locked = false; dual.nonce_stage = 0; dual.fail_run = 0; dual.dbg_reset++;
                     portEXIT_CRITICAL(&dual.mux);
                 }
@@ -857,18 +871,23 @@ static void dual_worker(void *arg) {
                 int nc = 0, K1 = -1; const bool fast = combo.active && dual.r250 && !rp->slow;
                 for (int i = 0; i < 240; i++) if (dual.cand[i]) { if (nc < 3) probe_k[nc] = i; nc++; K1 = i; }
                 if (nc == 0) { dual.phase = false; ok = false; dual.dbg_reset++; }
-                else if (fast && nc <= 3) { probe_n = nc; probe_start(0, n_abs >> rp->hop); dual.locked = true; dual.lock_t = t_sfd; probe_stat[0]++; }
+                else if (fast && nc <= 3) { probe_n = nc; good_run = 0; good_from = n_abs; probe_start(0, n_abs >> rp->hop); dual.locked = true; dual.lock_t = t_sfd; probe_stat[0]++; }
                 else if (nc == 1) { dual.locked = true; dual.idx_ref = K1; dual.lock_t = t_sfd; trial = 0; }
             }
             good = ok;
             if (!ok && j.locked) dual.fail_run = fails + 1;          // a valid packet with the wrong slot number is no proof of the lock
             if (ok) {
+                if (j.locked && !rp->slow && clock_seen > 0 && n_abs - ref_n > 25) dual.t_ref += hold_drift(n_abs - ref_n);       // after a gap: what the clocks have moved apart
                 int64_t pred = dual.t_ref + ((int64_t)(n_abs - dual.n_ref) * (int64_t)P);
                 if (j.locked) {
                     int64_t e = t_sfd - pred; if (e < 0) e = -e;
+                    if (!j.slow) { const int b = (int)(t_sfd - pred + 20) >> 3; lost.late[b < 0 ? 0 : b > 9 ? 9 : b]++; lost.good++; lost_usual += (lost_level - lost_usual) / 16; }
                     dual.res_abs += (uint64_t)e; dual.res_n++; if (e > dual.res_max) dual.res_max = e;
                 }
-                dual.t_ref += (t_sfd - pred) / 2;
+                // 250 and 500 Hz: a packet can be up to 40 us late, never early. It must not move the prediction for the next ones far.
+                int64_t dev = t_sfd - pred;
+                if (!rp->slow && j.locked && !probe && t_sfd - dual.last_t < 100000) dev = dev > 6 ? 6 : dev < -6 ? -6 : dev;
+                dual.t_ref += dev / 2; ref_n = n_abs;
                 if (dual.locked && !j.locked && type == 2 && combo.active) {       // the SYNC packet that gave the lock: it also names the telemetry ratio
                     combo.rx = (history_t){0}; combo_record(d[0].payload,n_abs,t_sfd,d[0].payload[1],j.rssi,j.snr_q4,0,true); }
                 // After a silence noise can fit the checksum by chance. So the first packet is only noted; the second within the same time brings the link
@@ -878,7 +897,7 @@ static void dual_worker(void *arg) {
                 const bool proven = !combo.active || !dual.locked || !j.locked || sure || t_sfd - proof_t < quiet || t_sfd - proof_first < quiet;
                 if (dual.locked) { if (proven) proof_t = t_sfd; else { proof_first = t_sfd; proof_held++; good = false; dual.fail_run = fails + 1; } }
                 if (dual.locked && j.locked && proven) {
-                    clock_learn(t_sfd, n_abs, true);
+                    clock_learn(rp->slow ? t_sfd : dual.t_ref + (int64_t)(n_abs - dual.n_ref) * rp->us, n_abs, true); good_run++;      // 250 and 500 Hz: the smoothed time
                     dual.valid++; if (dual.valid%8==0) clean_send(1,&j,&d[0]);
                     if (type == 2) { clean_sync_ok++; if (init == (int)dual.base) clean_sync_full++; }
                     if (combo.active) {
@@ -908,7 +927,7 @@ static void dual_worker(void *arg) {
             portEXIT_CRITICAL(&dual.mux);
             if (combo.active && good && j.locked) ser_packet(j.rssi, j.snr_q4);
         }
-        if (j.locked) lossy16 += ((good ? 0 : 4096) - lossy16) / 16;
+        if (j.locked && !j.held) lossy16 += ((good ? 0 : 4096) - lossy16) / 16;
         if (combo.active && j.locked && !j.slow && dual.locked && j.cand == probe_id) {
             bool drop = false; const int hop = j.n_slot >> rp->hop;
             portENTER_CRITICAL(&dual.mux);
@@ -1110,7 +1129,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
 #endif
     const float SPS = 1.625f;
     const int target = (int)(100 * SPS);
-    int64_t rate_t = esp_timer_get_time(); bool after_reply = false;
+    int64_t rate_t = esp_timer_get_time(); bool after_reply = false, claimed = false;
 #define NLOCK ((unsigned)rp->ncap)
     dual.start = esp_timer_get_time();
     nap_rate = rp->us < 4000;
@@ -1123,8 +1142,9 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
     if (elrs_cap_pps) ELRS_REPLY("NOTE rate cap %u pps\n", elrs_cap_pps);
     for (unsigned k = 0; k < count; k++) {
         int b = 0;
-        int64_t tw0 = esp_timer_get_time(); bool before_reply = false;
-        if (combo.active && ELRS_SERIAL_PENDING()) clean_poll();
+        int64_t tw0 = esp_timer_get_time(); bool before_reply = false, held = false;
+        if (claimed) { claimed = false; hold.busy = false; }        // that recording did not happen
+        if (combo.active && ELRS_SERIAL_PENDING()) { lost_why = LOST_SERIAL; clean_poll(); }
         if (bind_run) bind_poll();
         if (combo.active && (tw0 >= combo.deadline || clean_quit)) break;
         if (combo.active) {
@@ -1142,7 +1162,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             if (jump || (rate_force ? rp->code != rate_force || rate_again : !dual.locked && tw0 - rate_t > (rp == rate_last ? 2 : 1) * rate_dwell)) {      // nothing found: next rate; longest at the last good one
                 int tk[2]; for (int q = 0; q < nbuf; q++) xQueueReceive(dual_free, &tk[q], portMAX_DELAY);
                 while (clean_worker_busy || uxQueueMessagesWaiting(dual_jobs)) vTaskDelay(1);        // the last packet of the old rate may still be in the decoder
-                rate_again = false; probe = false; fine_sf = 0;
+                rate_again = false; probe = false; fine_sf = 0; hold.on = false;
                 do rp = rp == elrs_rates + sizeof elrs_rates / sizeof *elrs_rates - 1 ? elrs_rates : rp + 1; while ((jump && rp->code != jump) || (rate_force && rp->code != rate_force));
                 portENTER_CRITICAL(&dual.mux);
                 combo.rx = (history_t){0}; dual.phase = dual.locked = false; dual.nonce_stage = 0; dual.fail_run = 0;
@@ -1203,9 +1223,17 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
 #endif
         portENTER_CRITICAL(&dual.mux);
         bool phase = dual.phase, locked = dual.locked; const uint8_t pid = probe_id;
-        int64_t t_ref = dual.t_ref; int32_t n_ref = dual.n_ref; int idx_ref = dual.idx_ref;
+        int64_t t_ref = dual.t_ref; int32_t n_ref = dual.n_ref; int idx_ref = dual.idx_ref; const int32_t seen_n = ref_n;
         portEXIT_CRITICAL(&dual.mux);
-        if (combo.active && locked && combo_slot(t_ref, n_ref, idx_ref)) { elrs_tuned_mhz = 0; continue; }
+        if (combo.active && !rp->slow && split_mode) {
+            int shift;
+            if (locked) { const int32_t gap = n_ref + (int32_t)((tw0 - t_ref) / rp->us) - seen_n; if (gap > 25 && clock_seen > 0) t_ref += hold_drift(gap); }
+            else if (hold_turn(tw0, &shift) == 0) {
+                held = claimed = hold.busy = phase = locked = true; n_ref = hold.n_ref; idx_ref = hold.idx;
+                t_ref = hold.t_ref + hold_drift((int32_t)((tw0 - hold.t_last) / rp->us)) + shift;
+            }
+        }
+        if (combo.active && locked && !held && combo_slot(t_ref, n_ref, idx_ref)) { elrs_tuned_mhz = 0; lost_why = LOST_REPLY; continue; }
         if (rp->slow) {
             // Slow and full-resolution LoRa rates and FLRC: whole packets. Without a lock: stay on the SYNC channel until a valid packet gives
             // the slot number, then try the three possible places in the hop list.
@@ -1254,7 +1282,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             c->late = phase ? (int)(combo_adc_time - t_start) : 0; c->t0 = combo_adc_time; c->rssi = (int16_t)phy_get_rssi(); c->snr_q4 = c->rssi * 4 - (int16_t)phy_get_noise_floor();
             __asm__ volatile("memw" ::: "memory"); c->end = good ? 1 : -1;
             caps++;
-            idle_turn();
+            idle_turn(1000000);
             continue;
         }
         if (phase) {
@@ -1262,8 +1290,19 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             clean_t_plan = now;
             int32_t n = n_ref + (int32_t)((now + ELRS_PLAN_MARGIN_US - t_ref) / (int64_t)P) + 1;
             /* the worker may rebase n_ref (re-acquisition): only keep slots monotonic within a few slots */
-            if (n <= last_slot && last_slot - n < 8) n = last_slot + 1;
-            float off = 0;
+            int32_t *const prev = held ? &hold_slot : &last_slot;
+            if (n <= *prev && *prev - n < 8) n = *prev + 1;
+            // The transmitter listens in this slot: nothing to record, time for the idle task. Not at ratios below 1:8: there a ratio that has changed would cost too much.
+            const int ratio = held ? hold.rx.denom : combo.active && locked && !probe ? combo.rx.denom : 0;
+            if (ratio >= (held ? 2 : 8) && !(n & (ratio - 1))) { n++; if (!held) idle_turn(400000); }
+            float off = 0; const unsigned tuned_fully = s3_full;
+            if (!locked || held || !combo.active) lost_on = false;
+            else {
+                if (lost_on && n - lost_last < 100) for (int32_t s = lost_last + 1; s < n; s++) {
+                    const int denom = combo.rx.denom;
+                    if (denom && !(s & (denom - 1))) lost.gap_tlm++; else { lost.gap[lost_why]++; lost_mark(s, combo_channel(s, n_ref, idx_ref)); } }
+                lost_on = true; lost_last = n - 1; lost_why = LOST_OTHER;
+            }
             if (locked && dual.hop) {
 #ifdef ELRS_TUNE_FAST
                 /* every slot: LO 2.4 MHz below the channel, so DC and LO leakage stay out of it */
@@ -1296,9 +1335,9 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                 }
 #endif
             }
-            j.n_slot = n; j.off = off; j.locked = locked; j.cand = pid; last_slot = n;
+            j.n_slot = n; j.off = off; j.locked = locked; j.held = held; j.cand = held ? -1 : pid; *prev = n;
             // the packet before a reply: record only its first half (all 64 data bits), then reply, then filter it
-            before_reply = combo.active && locked && split_mode && dual.hop && clean_fs4_now && tune.on && reply_late && tx_quick && !tune.dual &&
+            before_reply = combo.active && locked && !held && split_mode && dual.hop && clean_fs4_now && tune.on && reply_late && tx_quick && !tune.dual &&
                            rp->code == 27 && combo.rx.denom && !((n + 1) & (combo.rx.denom - 1));
             j.early = !locked ? 0 : before_reply || after_reply ? half_early : clean_early;     // half recordings: the last data symbol must fit
             after_reply = before_reply;
@@ -1309,7 +1348,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             {
                 const int64_t e = esp_timer_get_time();
                 clean_time(0, (int)(clean_t_tune-clean_t_plan)); clean_time(1, (int)(e-clean_t_plan)); clean_time(2, (int)(clean_t_plan-tw0));
-                if (locked && clean_skip && e > t_start-(int)clean_lat+30) { clean_skipped++; continue; }   /* too late: take the next slot */
+                if (locked && clean_skip && e > t_start-(int)clean_lat+30) { clean_skipped++; lost_why = s3_full != tuned_fully ? LOST_TUNE : LOST_LATE; continue; }   /* too late: take the next slot */
             }
             elrs_wait_until(t_start-(clean_exact ? (int)clean_lat : 0));
             clean_time(3, (int)(esp_timer_get_time()-(t_start-(int)clean_lat)));
@@ -1324,8 +1363,8 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
         w_wait += t0 - tw0;
         j.whole = false;
         if (clean_whole && !before_reply && rp->code == 27 && combo.active && locked && split_mode && clean_fs4_now && dual.hop && elrs_vec_s1_diff >= 0 &&
-            (clean_last_whole || (!clean_worker_busy && !uxQueueMessagesWaiting(dual_jobs)))) {
-            if (!clean_capture_whole()) continue;
+            (held || clean_last_whole || (!clean_worker_busy && !uxQueueMessagesWaiting(dual_jobs)))) {
+            if (!clean_capture_whole()) { lost_why = LOST_WHOLE; continue; }
             j.whole = true;
         } else {
 #ifdef ELRS_STAGE1_SIMD
@@ -1337,6 +1376,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
 #endif
             if (!taken) continue;
         }
+        if (j.locked) lost_last = j.n_slot;
         if (combo.active) {
             j.latency = combo_adc_time - t0;
             if (j.latency < 400) clean_lat += (j.latency-clean_lat)/16;
@@ -1350,9 +1390,9 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             if (j.whole) {          /* filtered already; the worker returns both buffer tokens */
                 j.buf = 0; j.split = true; j.t0 = t0; caps++;
                 clean_time(5, (int)(esp_timer_get_time()-combo_adc_time));
-                clean_last_whole = 1;
+                clean_last_whole = 1; claimed = false;
                 xQueueSend(dual_jobs, &j, portMAX_DELAY);
-                idle_turn();
+                idle_turn(1000000);
                 continue;
             }
             clean_last_whole = 0;
@@ -1378,7 +1418,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                 w_acq += esp_timer_get_time() - t0;
                 clean_time(6, (int)(esp_timer_get_time()-s0));
                 clean_time(5, (int)(esp_timer_get_time()-combo_adc_time));
-                caps++;
+                caps++; claimed = false;
                 xQueueSend(dual_jobs, &j, portMAX_DELAY);
             } else {
                 /* acquisition: the worker reads the capture bank; wait until it is idle and done */
@@ -1392,7 +1432,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                 xQueueReceive(dual_free, &tk[0], portMAX_DELAY);
                 for (int q = 0; q < nbuf; q++) xQueueSend(dual_free, &tk[q], 0);
             }
-            idle_turn();
+            idle_turn(1000000);
             continue;
         }
 #endif

@@ -55,7 +55,7 @@ static __attribute__((noinline)) void clean_poll(void) {
     if (sscanf(l,"TXRATE %d",&part)==1) {
         bool ok=part==0;
         for (unsigned i=0; i<sizeof elrs_rates/sizeof *elrs_rates; i++) ok|=elrs_rates[i].code==part;
-        if (ok) { rate_again=part && part==rate_force; rate_force=part; clock_diff=0; }     // forgets the clock difference, so that a test starts from nothing
+        if (ok) { rate_again=part && part==rate_force; rate_force=part; clock_diff=0; clock_seen=-1; }     // forgets the clock difference, so that a test starts from nothing
         ELRS_REPLY(ok ? "TXOK rate\n" : "TXERR rate\n"); return;
     }
     if (!strcmp(l,"TXQUIT")) { clean_quit=true; ELRS_REPLY("TXOK quit\n"); return; }
@@ -110,6 +110,21 @@ static __attribute__((noinline)) void clean_poll(void) {
             (unsigned)(clean_cnt[0] ? clean_sum[0]/clean_cnt[0] : 0),clean_top[0],clean_skipped,tx_unlocked,tx_setup,tx_setup_max,tx_back,tx_back_max);
         tx_setup_max=tx_back_max=0; s3_quick_ok=s3_quick_bad=s3_full=clean_skipped=0; clean_sum[0]=clean_cnt[0]=0; clean_top[0]=0; return;
     }
+    if (!strcmp(l,"TXMISS?")) {     // where the missing packets went (lost.h), then cleared
+        const int64_t now=esp_timer_get_time(); char o[420]; int n=snprintf(o,sizeof o,
+            "TXS miss ms=%d good=%u ratio=%d | notrec tlm=%u reply=%u serial=%u idle=%u tune=%u whole=%u late=%u other=%u | rec tlm=%u quiet=%u half=%u whole=%u begun=%u | drops=%u level=%d\nTXS missat pos",
+            (int)((now-lost.since)/1000),lost.good,combo.rx.denom,lost.gap_tlm,lost.gap[LOST_REPLY],lost.gap[LOST_SERIAL],lost.gap[LOST_IDLE],lost.gap[LOST_TUNE],lost.gap[LOST_WHOLE],
+            lost.gap[LOST_LATE],lost.gap[LOST_OTHER],lost.tlm,lost.quiet,lost.half,lost.whole,lost.begun,dual.dbg_reset-lost.resets,lost_usual);
+        for (int i=0; i<4; i++) n+=snprintf(o+n,sizeof o-n," %u",lost.pos[i]);
+        ELRS_REPLY("%s",o); n=snprintf(o,sizeof o," sec");
+        for (int i=0; i<16; i++) n+=snprintf(o+n,sizeof o-n," %u",lost.sec[i]);
+        n+=snprintf(o+n,sizeof o-n," arrive");
+        for (int i=0; i<10; i++) n+=snprintf(o+n,sizeof o-n," %u",lost.late[i]);
+        n+=snprintf(o+n,sizeof o-n," ch");
+        for (int k=0; k<8; k++) { int b=0; for (int i=1; i<80; i++) if (lost.ch[i]>lost.ch[b]) b=i; if (!lost.ch[b]) break; n+=snprintf(o+n,sizeof o-n," %d:%u",b,lost.ch[b]); lost.ch[b]=0; }
+        ELRS_REPLY("%s\n",o);
+        memset(&lost,0,sizeof lost); lost.since=esp_timer_get_time(); lost.resets=dual.dbg_reset; lost_why=LOST_SERIAL; return;
+    }
     if (!strcmp(l,"TXM?")) {     // packets per position after the last reply slot, then cleared
         char o[260]; int n=snprintf(o,sizeof o,"TXS pos");
         for (int i=0; i<16; i++) n+=snprintf(o+n,sizeof o-n," %u",(unsigned)clean_pos[i]);
@@ -148,8 +163,8 @@ static __attribute__((noinline)) void clean_poll(void) {
         (unsigned long)clean_sync_hit,(unsigned long)clean_sync_n,(unsigned long)clean_sync_ok,(unsigned long)clean_sync_full);
         ELRS_REPLY(b); snprintf(b,sizeof b,"TXS list on=%d tries=%u ok=%u implausible=%u shadow=%u/%u dmax=%d\n",elrs_list,elrs_list_tries,elrs_list_ok,elrs_list_implaus,elrs_list_shadow_hit,elrs_list_shadow_n,elrs_list_dmax); ELRS_REPLY(b); return; }
     if (sscanf(l,"TXLIST %d",&us)==1 && us>=0 && us<=1) { elrs_list=us; ELRS_REPLY("TXOK list\n"); return; }
-    if (!strcmp(l,"TXUNLOCK")) {   // drop the lock, as after a long fade, to time re-acquisition
-        portENTER_CRITICAL(&dual.mux);
+    if (!strcmp(l,"TXUNLOCK")) {   // drop the lock, as after a long fade, to time re-acquisition (TXHOLD 0 first: a real search)
+        portENTER_CRITICAL(&dual.mux); hold_keep();
         combo.rx = (history_t){0}; dual.phase = false; dual.locked = false; dual.nonce_stage = 0; dual.fail_run = 0; dual.dbg_reset++;
         portEXIT_CRITICAL(&dual.mux);
         ELRS_REPLY("TXOK unlock\n"); return; }
@@ -157,6 +172,7 @@ static __attribute__((noinline)) void clean_poll(void) {
     if (sscanf(l,"TXLONG %d",&part)==1) { clean_long=part!=0; prep_chirps(); ELRS_REPLY("TXOK long=%d\n",clean_long); return; }
     if (sscanf(l,"TXMIRROR %d",&part)==1) { elrs_mirror=part; ELRS_REPLY("TXOK mirror=%d\n",(int)elrs_mirror); return; }       // test: with the wrong value nothing may be received
     if (sscanf(l,"TXBLANK %d",&part)==1) { clean_blank_on=part!=0; ELRS_REPLY("TXOK blank=%d blocks=%u recordings=%u\n",clean_blank_on,clean_blanked,clean_blank_runs); return; }       // clearing of short bursts
+    if (sscanf(l,"TXHOLD %d %d",&hold_on,&hold_max)>=1) { ELRS_REPLY("TXOK hold=%d max=%d on=%d kept=%u tries=%u hits=%u back=%u lost_ms=%d clock=%.1fppm/%d run=%d\n",hold_on,hold_max,(int)hold.on,hold_kept,hold_tries,hold_hits,hold_back,hold_ms,(double)(clock_diff*1e6f),clock_seen,good_run); return; }     // coming back to the old lock (hold.h): 0 off; how many s
     if (!strcmp(l,"TXPRB?")) { ELRS_REPLY("TXS probe on=%d started=%u passed=%u next=%u givenup=%u placed=%u pattern=%u held=%u\n",(int)probe,probe_stat[0],probe_stat[1],probe_stat[2],probe_stat[3],places_fixed,pattern_drops,proof_held); return; }     // trial of a new lock
     if (!strcmp(l,"TXACQ?")) { char b[200]; snprintf(b,sizeof b,"TXS acq phase=%d locked=%d stage=%d sfd=%u acq=%u resets=%u synclocks=%u caps=%u inphase=%u tries=%u found=%u payload=%u got=%u crc=%u valid=%llu t=%lld\n",
         (int)dual.phase,(int)dual.locked,(int)dual.nonce_stage,(unsigned)dual.sfd_hits,(unsigned)dual.acq_pkts,(unsigned)dual.dbg_reset,clean_synclocks,clean_aq[0],clean_aq[1],clean_aq[2],clean_aq[3],clean_aq[4],(unsigned)dual.dbg_got,(unsigned)dual.dbg_crc,
