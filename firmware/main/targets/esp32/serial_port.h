@@ -51,8 +51,10 @@ static void data_next(void) {
 static bool menu_local; static uint32_t bind_at;            // the question came from the serial port; when to go to bind mode
 static bool team_selected(void) { return team_on; }
 static void ser_bind(const uint8_t *m, int n) { if (n>=8 && m[5]==0x10 && m[6]==1 && !chan_armed && bind_store!=3) bind_at=out_clock()+200; }       // CRSF command "bind"
+static RTC_DATA_ATTR uint8_t ul_last[8][7]; static unsigned ul_lastn;      // heads of the last messages, for TXSERUL?
 static void ser_uplink(void) {                              // a whole message from the radio
     uint8_t m[72]; const int len=ul_len; if (!len) return;
+    memcpy(ul_last[ul_lastn++&7],ul_msg,6); ul_last[(ul_lastn-1)&7][6]=(uint8_t)len;
     memcpy(m,ul_msg,sizeof m); __asm__ volatile("memw" ::: "memory"); ul_len=0; ser_ul_msgs++;
     if (m[0]==0x0E) { if (!chan_armed) { elrs_set_setup_flag(1); vTaskDelay(pdMS_TO_TICKS(500)); esp_restart(); } return; }       // "Enable Rx WiFi" on the radio
     if (m[0]==0xFD) { if (ser_now==SER_MAVLINK && m[1] && m[1]<=len-2) { ser_mav_up+=m[1]; if (ser_open) uart_write_bytes(SER_PORT,m+2,m[1]); } return; }
@@ -89,6 +91,7 @@ static void ser_receive(crsf_stream_t *s) {
                 if (out_lost && s->b[3]=='b' && s->b[4]=='d' && bind_store!=3) bind_at=out_clock()+200;
                 if (out_lost && s->b[3]=='m' && s->b[4]=='m' && len==7) model_store(s->b[5]);
             } else if (t>=0x28 && t<=0x96 && len>=6 && s->b[3]==0xEC) { menu_local=true; if (t==0x32) ser_bind(s->b,len); else menu_message(s->b,len); }
+            else if (t>=0x28 && t<=0x96 && len>=6 && s->b[4]>=0xEA) continue;       // claims to come from the radio itself (an echo). Passing it on makes the transmitter send its answers to us instead of the radio, until it is restarted
             else tlm_put(s->b,len);
         }
     }
@@ -172,6 +175,7 @@ static void ser_packet(int rssi, int snr_q4) {
 static bool ser_command(const char *l) {
     int v;
     if (!strcmp(l,"TXSER?")) { ELRS_REPLY("TXS serial proto=%d open=%d loop=%d sent=%u inbytes=%u inframes=%u up=%u mavup=%u mavwait=%u mavlost=%u down=%u lq=%d rssi=%d stack=%u heap=%u\n",ser_now==SER_OFF ? -1 : ser_now,(int)ser_open,(int)ser_loop,ser_sent,ser_in_bytes,ser_in_frames,ser_ul_msgs,ser_mav_up,mav_in-mav_out,ser_mav_lost,ser_dl_msgs,ser_link.lq,ser_link.rssi,ser_task ? (unsigned)uxTaskGetStackHighWaterMark(ser_task) : 0,(unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)); return true; }
+    if (!strcmp(l,"TXSERUL?")) { char t[220]; int n=0; for (int k=0; k<8; k++) { const uint8_t *q=ul_last[(ul_lastn+(unsigned)k)&7]; n+=snprintf(t+n,sizeof t-(size_t)n," %02x.%02x.%02x.%02x.%02x.%02x/%d",q[0],q[1],q[2],q[3],q[4],q[5],q[6]); } ELRS_REPLY("TXS up=%u%s\n",ul_lastn,t); return true; }
     if (!strcmp(l,"TXSERCH?")) { char t[160]; int n=0; for (int k=0; k<CHANNELS; k++) n+=snprintf(t+n,sizeof t-(size_t)n," %d",crsf_us(chan[k])); ELRS_REPLY("TXS channels us%s armed=%d power=%d team=%d mavlink=%d hybrid=%d hz=%d\n",t,(int)chan_armed,chan_power,(int)team_on,(int)combo.rx.mavlink,(int)combo.rx.hybrid,rp->hz); return true; }
     if (sscanf(l,"TXSERLOOP %d",&v)==1) { ser_loop=v!=0; ser_again=true; ELRS_REPLY("TXOK loop\n"); return true; }
     if (sscanf(l,"TXSERFS %d",&v)==1) { ser_last_pos=v!=0; ELRS_REPLY(cfg_u8("serfs",ser_last_pos) ? "TXOK saved\n" : "TXERR nvs\n"); return true; }
