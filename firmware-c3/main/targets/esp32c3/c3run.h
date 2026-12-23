@@ -8,7 +8,7 @@
 enum { RUN_FAILSAFE = 500, RUN_LOST = 150, HOLD_FOR = 12000, HOLD_EVERY = 50 };        // ms; packets; ms; ms
 typedef struct { uint32_t t; int perf, frac, n, idx, c16, rate; } place_t;            // where the link is: time of slot n's first down-chirp, interval in 1/64 cycles, hop, frequency offset
 static struct {
-    place_t at; int state, perf_mean, cals, csum; uint32_t last_ms, hold_ms, since, deaf_ms, cut_ms, busy_max, late; int next, lost_ms, turn, centre;      // state 0 searching, 1 locked, 2 searching with the old place kept
+    place_t at; int state, perf_mean, cals, csum, guess; uint32_t last_ms, hold_ms, since, deaf_ms, cut_ms, busy_max, late; int next, lost_ms, turn, centre;      // state 0 searching, 1 locked, 2 searching with the old place kept
     bool deaf, hybrid, stop, seen, fresh, ok; unsigned packets, sticks, locks, back, losses, failsafes, changes, catches, places, hits, sec_n, sec_i, first_ms, ctrl_ms, relock; int32_t hit_n; uint32_t hit_ms, up_ms;
     uint16_t chan[CHANNELS]; uint8_t power; link_info_t link; gate_t gate;
 } R;
@@ -19,6 +19,10 @@ static bool run_pump(void);                                       // the rest of
 #define STEP_OF(rate) ((rate) == 500 ? 2 : 1)
 #define LEAD_U (24 * 2 * 13 - 6)                                   // first sample to the second fixed chirp
 #define TO_REC (UNIT(13 * SYM / 4) - 24 * 160)                     // first down-chirp to first sample
+static void run_clock(uint32_t now) {                               // from run_pump()
+    static uint32_t sec; if (now - sec >= 1000) { sec = now; R.sec_i = R.sec_n; R.sec_n = 0; }
+    if (R.ok && now - R.cut_ms >= RUN_FAILSAFE) { R.ok = false; R.failsafes++; }
+}
 static void run_rate(int rate) { L_SF = rate == 500 ? 5 : 6; L_N = 1 << L_SF; }
 static void run_forward(place_t *p) { const int v = p->perf + p->frac; p->t += (uint32_t)(v >> 6); p->frac = v & 63; p->n++; if ((p->n & 3) == 0) p->idx = (p->idx + 1) % 240; }
 static bool run_deaf(void) { if (R.deaf && (int32_t)(run_ms() - R.deaf_ms) >= 0) R.deaf = false; return R.deaf; }
@@ -35,25 +39,28 @@ static bool run_slot(const place_t *p, lora_pkt_t *o, int *early) {
     c3_filter(NREC_OF(p->rate), STEP_OF(p->rate), 1);
     return lora_track(LEAD_U, p->c16, -1, o, early) && !run_deaf();
 }
-// Two recordings without a gap, 2 ms: a whole packet that has just started on channel ch. Tells the rate, the time and the slot number (and the hop from a SYNC).
-static bool run_catch(int ch, uint32_t start, int first, place_t *p) {
-    const uint32_t cut = 2020 * 80;                                 // cycles from the start of one to the start of the other: 2020 samples at 2 MS/s
+// Two recordings without a gap, 2 ms from `start` on: a packet that has just begun on channel ch, from its preamble to the last bit needed. Tells the rate,
+// the time and the slot number (and from a SYNC packet the hop). If only its start could be read, the same is tried once more with a later packet.
+static bool run_catch(int ch, uint32_t start, int first, bool weak, place_t *p) {
+    enum { PART = 16380 / 8 * 8, NEXT = PART / 8 + 20 };            // words; samples at 2 MS/s from the start of one to the start of the other
     uint32_t *const b = IQ_BUFFER; c3_hop(ch); R.catches++;
-    if ((int32_t)(start - CYC()) < 1600) start = CYC() + 1600;
-    if (!c3_rec(start, 16000, 1)) return false;
-    const uint32_t r0 = c3_rec0; if (!c3_rec(r0 + cut, 16000, 0) || run_deaf()) return false;
-    c3_box(b, b, 504, 1); L_buf = b; L_n = 504;
-    const int sf = find_sf(first);
-    c3_box(b + 4032, b + 504, 2000 - 504, 1); memset(b + 2000, 0, 20 * 4); c3_box(b - 16384, b + 2020, 2000, 1);
-    if (!sf) run_rate(first == 5 ? 500 : 250);                       // perhaps it started a little later
-    int32_t s; int c16, early; lora_pkt_t o; L_n = L_SF == 6 ? 3000 : 2000; if (!lora_sfd(&s, &c16)) return false;
-    L_n = 4020;
-    for (int a = 0; a < 3; a++) {
-        const int sh = a == 0 ? 0 : a == 1 ? -SYM / 2 : SYM / 2; const int32_t at = s + 13 * SYM / 4 + sh;
-        if (at < 40 || !lora_track(at, c16, -1, &o, &early)) continue;
-        const bool sync = run_sync(&o); if (!sync && !c3_good(&o)) continue;
-        *p = (place_t){.t = r0 + (uint32_t)(UNIT(s + sh) - early * 12), .n = sync ? o.p[2] : (o.init ^ c3_seed) & 255, .idx = sync && c3_seq[o.p[1]] == ch ? o.p[1] : -1, .c16 = c16, .rate = L_SF == 5 ? 500 : 250};
-        p->perf = (SLOT_OF(p->rate) - (L_mirror ? -c16 : c16) / 5) * 64; return true;
+    for (int go = 0; go < 2; go++) {
+        if ((int32_t)(start - CYC()) < 1600) start = CYC() + 1600;
+        if (!c3_rec(start, PART, 1)) return false;
+        const uint32_t r0 = c3_rec0; if (!c3_rec(r0 + NEXT * 80, PART, 0) || run_deaf()) return false;
+        c3_box(b, b, 504, 1); L_buf = b; L_n = 504; const int sf = find_sf(first);
+        if (!sf) run_rate(first == 5 ? 500 : 250);                 // perhaps it began a little later
+        c3_box(b + 4032, b + 504, PART / 8 - 504, 1); memset(b + PART / 8, 0, (NEXT - PART / 8) * 4); c3_box(b - 16384, b + NEXT, PART / 8, 1);
+        int32_t s; int c16, early; lora_pkt_t o; L_n = L_SF == 6 ? 3000 : 2000; if (!(!weak && lora_sfd(&s, &c16)) && !find_sfd(&s, &c16)) return false;
+        L_n = NEXT + PART / 8; const int rate = L_SF == 5 ? 500 : 250; R.guess = L_SF; first = L_SF;
+        for (int a = 0; a < 3; a++) {
+            const int sh = a == 0 ? 0 : a == 1 ? -SYM / 2 : SYM / 2; const int32_t at = s + 13 * SYM / 4 + sh;
+            if (at < 40 || !lora_track(at, c16, -1, &o, &early)) continue;
+            const bool sync = run_sync(&o); if (!sync && !c3_good(&o)) continue;
+            *p = (place_t){.t = r0 + (uint32_t)(UNIT(s + sh) - early * 12), .n = sync ? o.p[2] : (o.init ^ c3_seed) & 255, .idx = sync && c3_seq[o.p[1]] == ch ? o.p[1] : -1, .c16 = c16, .rate = rate};
+            p->perf = (SLOT_OF(rate) - (L_mirror ? -c16 : c16) / 5) * 64; return true;
+        }
+        start = r0 + (uint32_t)UNIT(s - 10 * SYM); do start += SLOT_OF(rate); while ((int32_t)(start - CYC()) < 1600);
     }
     return false;
 }
@@ -81,6 +88,7 @@ static void run_begin(const place_t *p) {                           // a new lin
     R.at = *p; run_rate(p->rate); c3_reply_reset(p->rate); R.state = 1; R.locks++; R.next = 0; R.perf_mean = p->perf * 32; R.cals = R.csum = 0; R.gate.last = p->n; R.gate.have = false; R.relock = run_ms() - R.last_ms;
     if (!R.first_ms) R.first_ms = run_ms() - R.up_ms;
 }
+static void run_back(void) { R.state = 1; R.back++; R.relock = run_ms() - R.last_ms; R.gate.last = R.at.n; }
 // The next slot of the lost link: is it there again? Two good packets within 100 ms, neither counts. In noise that happens in about one of 100000 losses.
 static void run_hold(void) {
     const uint32_t now = run_ms(); if (now - R.last_ms > HOLD_FOR) { R.state = 0; return; }
@@ -92,10 +100,17 @@ static void run_hold(void) {
         lora_pkt_t o; int early; const bool ok = run_slot(&R.at, &o, &early) && run_right(&o, R.at.n, R.at.idx); (void)run_pump();
         if (!ok) continue;
         if (R.at.n > R.hit_n && now - R.hit_ms < 100) {
-            R.at.t -= (uint32_t)(early * 12); R.at.perf = R.perf_mean / 32; R.state = 1; R.back++; R.relock = run_ms() - R.last_ms; R.gate.last = R.at.n; return;
+            R.at.t -= (uint32_t)(early * 12); R.at.perf = R.perf_mean / 32; run_back(); return;
         }
         R.hits++; R.hit_n = R.at.n; R.hit_ms = now; left = 5;
     }
+}
+// The search found a link: is it the lost one, at its time, slot number and hop? Then nothing has changed and no new SYNC packet is needed.
+static bool run_same(const place_t *p) {
+    place_t o = R.at; if (R.state != 2 || o.rate != p->rate) return false;
+    while ((int32_t)(p->t - o.t) > SLOT_OF(o.rate) / 2) run_forward(&o);
+    if (abs((int32_t)(p->t - o.t)) > 50 * 160 || (o.n & 255) != (p->n & 255) || o.idx != p->idx) return false;
+    o.t = p->t; o.perf = R.perf_mean / 32; R.at = o; run_rate(o.rate); return true;
 }
 // One step of the search, a few ms. Turns: all channels fast (strong signals), then one channel thoroughly for each rate (weak ones; the link comes by every 1.3 or 0.64 s).
 static void run_search(void) {
@@ -107,19 +122,21 @@ static void run_search(void) {
             if (!c3_rec(CYC() + 800, FIND_WORDS, 1)) return;
             const int off = find_channel(IQ_BUFFER, FIND_WORDS); if (off != 99) ch = centre + off;
         }
-        if (ch >= 0) got = run_catch(ch, CYC(), sf, &p);
+        if (ch >= 0) got = run_catch(ch, CYC() + (R.guess == 6 ? 300 * 160 : 0), sf, false, &p);       // a packet at 250 Hz is longer than the recordings: leave out its first part
     } else {
         const int this = age < 2400 ? sf : 11 - sf; const unsigned words = this == 6 ? 4032 : 2000; L_SF = this; L_N = 1 << this; c3_hop(HOME);
         for (int k = 0; k < 12 && !got && ch < 0; k++) {
             if (!c3_rec(CYC() + 800, words, 1)) return;
             const uint32_t r0 = c3_rec0; c3_filter(words, 1, 1);
-            if (lora_preamble()) { ch = HOME; got = run_catch(ch, this == 6 ? CYC() : r0 + SLOT_OF(500) - 300 * 160, this, &p); }       // at 500 Hz the start of this packet is gone: take the next
+            if (find_preamble()) { ch = HOME; got = run_catch(ch, this == 6 ? CYC() : r0 + SLOT_OF(500) - 300 * 160, this, true, &p); }       // at 500 Hz the start of this packet is gone: take the next
         }
     }
-    if (got) { const place_t old = R.at; run_rate(p.rate); if (run_place(&p, ch)) { run_begin(&p); return; } R.at.rate = old.rate; }
+    if (!got) return;
+    run_rate(p.rate); if (!run_place(&p, ch)) return;
+    if (run_same(&p)) run_back(); else run_begin(&p);
 }
 // A good packet in its slot.
-static void run_packet(const lora_pkt_t *o, int early, bool repaired) {
+static void run_packet(const lora_pkt_t *o, bool repaired) {
     const place_t *p = &R.at; const uint32_t now = run_ms(); R.last_ms = now; R.packets++; R.sec_n++; R.seen = true;
     if ((o->p[0] & 3) == 2 && o->p[3] != rp->code) {                  // SYNC packets before a change name the new rate
         for (unsigned i = 0; i < sizeof elrs_rates / sizeof *elrs_rates; i++) if (elrs_rates[i].code == o->p[3]) R.next = elrs_rates[i].hz;
@@ -128,8 +145,8 @@ static void run_packet(const lora_pkt_t *o, int early, bool repaired) {
     if ((o->p[0] & 3) == 2) R.next = 0;
     if (!repaired) c3_record(o->p, p->n, p->idx);
     if ((o->p[0] & 3) == 2 && H.sync_slot == p->n) R.hybrid = o->p[4] & 1;
-    const bool counts = gate_packet(&R.gate, p->n, -early * 12 / 160, repaired, o->p);
-    if (!counts || (o->p[0] & 3) != 0 || !H.matched || ((H.model ^ elrs_model) & 63)) return;
+    const bool counts = gate_packet(&R.gate, p->n, repaired, o->p);
+    if (!counts || !H.matched || ((H.model ^ elrs_model) & 63)) return;
     uint16_t c[CHANNELS]; memcpy(c, R.chan, sizeof c); const int power = channels_unpack(o->p, (uint8_t)p->n, R.hybrid, c);
     memcpy(R.chan, c, (repaired ? 4 : CHANNELS) * sizeof *c); if (power >= 0 && !repaired) R.power = (uint8_t)power;
     const int expected = H.denom ? 64 - 64 / H.denom : 64, lq = (100 * __builtin_popcountll(H.valid) + expected / 2) / expected;
@@ -142,7 +159,7 @@ static void run_follow(void) {
     int miss = 0, ws = 0, wv = 0, lastcal = p->n, calbad = 0, cur = -1; run_rate(rate);
     while (run_pump()) {
         do { run_forward(p); if ((int32_t)(p->t + TO_REC - CYC()) >= 6000) break; R.late++; miss++; } while (miss < RUN_LOST);
-        const uint32_t c0 = CYC(); if (miss >= RUN_LOST || (R.next && miss > 8)) break;
+        if (miss >= RUN_LOST || (R.next && miss > 8)) break;
         if (H.denom > 1 && !T.mode && !(p->n & (H.denom - 1))) continue;       // the transmitter listens in this slot
         const bool ours = c3_ours(p->n + 1); if (T.mode && c3_ours(p->n)) continue;
         if (c3_seq[p->idx] != cur) { cur = c3_seq[p->idx]; c3_hop(cur); if ((int32_t)(p->t + TO_REC - CYC()) < 1500) { R.late++; miss++; continue; } }
@@ -156,12 +173,12 @@ static void run_follow(void) {
         const bool re = ours && c3_plan(p->n + 1);
         if (!c3_rec(p->t + TO_REC, nrec, re ? 0 : 1)) { miss++; continue; }
         if (re) { cur = c3_seq[(p->idx + 1 * !((p->n + 1) & 3)) % 240]; c3_turnaround(p->t + (uint32_t)(p->perf >> 6) - T.launch, cur); }       // reply first, decode this packet afterwards
-        c3_filter(nrec, STEP_OF(rate), re ? 0 : 1);
+        const uint32_t c0 = CYC(); c3_filter(nrec, STEP_OF(rate), re ? 0 : 1);
         const unsigned fixed = L_repaired; const bool ok = lora_track(LEAD_U, p->c16, c3_seed ^ (p->n & 255), &o, &early) && run_right(&o, p->n, p->idx) && !run_deaf();
         if (ok) {
             miss = 0; wv++; int e = abs(early) > 160 ? 0 : early * 12; if (e > 300) e = 300; if (e < -300) e = -300;
             p->t -= (uint32_t)(e / 4); p->perf -= e / 4; R.perf_mean += p->perf - R.perf_mean / 32;
-            run_packet(&o, early, L_repaired != fixed);
+            run_packet(&o, L_repaired != fixed);
         } else miss++;
         if (++ws == 250) { if (wv < 40) break; ws = wv = 0; }         // hears too little: perhaps not our place
         const uint32_t busy = (CYC() - c0) / 160; if (busy > R.busy_max) R.busy_max = busy;

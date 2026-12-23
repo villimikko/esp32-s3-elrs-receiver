@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The receiver (c3run.h) between two slots: channels to a flight controller, commands, watchdog. Nothing here waits.
 // Starts at power-on if a binding is stored. RUN [seconds] | STOP. While it runs these are answered at once: RUN? | TXSERCH? (channels) | TXSER?, and for tests
-// RUNGAP ms [1] (hear nothing for so long; 1: as if the transmitter had also been restarted) and RUNHANG (tests the watchdog). Any other line stops it and is
+// RUNGAP ms [1] (hear nothing for so long; 1: as if the transmitter had also been restarted) and RUNHANG (tests the watchdog; RUNAUTO tests the start). Any other line stops it and is
 // then carried out; a bound board goes on by itself when no command has come for 10 s, except after STOP.
 // Serial output, off until TXSER sets it (stored): TXSER 0 CRSF 420000 baud | 2 SBUS | -1 off, numbers as on the S3. TXSERLOOP 1: test, the UART hears itself.
 #pragma once
@@ -60,7 +60,7 @@ static void run_say(const char *fmt, ...) {
 static void run_status(void) {
     run_say("RUN state=%d hz=%d lq=%d rssi=%d snr=%d failsafe=%d | %u/s packets=%u control=%u | ms: first lock=%u control=%u relock=%u | locks=%u back=%u lost=%u failsafes=%u rate=%u",
         R.state, R.state ? rp->hz : 0, R.ok ? R.link.lq : 0, R.link.rssi, R.link.snr, !R.ok, R.sec_i, R.packets, R.sticks, R.first_ms, R.ctrl_ms, R.relock, R.locks, R.back, R.losses, R.failsafes, R.changes);
-    run_say(" | gate opened=%u late=%u far=%u repaired=%u/%u | catch=%u place=%u hits=%u late=%lu busy=%lu us up=%lu s reset=%d\n", R.gate.opened, R.gate.late, R.gate.far, L_repaired, L_repair_tries, R.catches, R.places, R.hits, R.late, R.busy_max, (run_ms() - R.up_ms) / 1000, (int)esp_reset_reason());
+    run_say(" | gate opened=%u jumps=%u far=%u repaired=%u/%u | catch=%u place=%u hits=%u late=%lu busy=%lu us up=%lu s reset=%d\n", R.gate.opened, R.gate.jumps, R.gate.far, L_repaired, L_repair_tries, R.catches, R.places, R.hits, R.late, R.busy_max, (run_ms() - R.up_ms) / 1000, (int)esp_reset_reason());
     R.busy_max = 0;
 }
 static bool run_query(const char *l) {
@@ -72,12 +72,10 @@ static bool run_query(const char *l) {
     return false;
 }
 static bool run_pump(void) {
-    static uint32_t sec; const uint32_t now = run_ms();
+    const uint32_t now = run_ms();
     portENABLE_INTERRUPTS(); __asm__ volatile("nop; nop; nop; nop"); portDISABLE_INTERRUPTS();        // the clock tick and the second command port; no other task runs (priority)
     wdt_hal_write_protect_disable(&run_wdt); wdt_hal_feed(&run_wdt); wdt_hal_write_protect_enable(&run_wdt);
-    if (R.ok && now - R.cut_ms >= RUN_FAILSAFE) { R.ok = false; R.failsafes++; }
-    if (now - sec >= 1000) { sec = now; R.sec_i = R.sec_n; R.sec_n = 0; }
-    ser_run(now);
+    run_clock(now); ser_run(now);
     if (run_text_at < run_text_n) { const unsigned n = run_text_n - run_text_at; run_text_at += burst_serial_try_send(run_text + run_text_at, n > 63 ? 63 : n); }
     if (++run_poll_n % 8 == 0) {
         const int got = burst_serial_poll_line(run_line, sizeof run_line);
@@ -119,6 +117,7 @@ static void run_link(int seconds) {
 static bool run_command(const char *l) {
     int v = 0; if (!strcmp(l, "STOP")) { run_held = true; reply("OK stopped\n"); return true; }
     if (!strcmp(l, "RUN") || (sscanf(l, "RUN %d", &v) == 1 && v > 0)) { run_held = false; reply("OK running, any line stops\n"); run_link(v); return true; }
+    if (!strcmp(l, "RUNAUTO")) { run_auto = true; run_held = false; reply("OK starts by itself after 10 s\n"); return true; }       // test: as if a binding were stored
     if (sscanf(l, "TXSERLOOP %d", &v) == 1) { S.loop = v != 0; ser_configure(); reply("OK loop\n"); return true; }
     if (sscanf(l, "TXSER %d", &v) == 1) {
         if (v != -1 && v != SER_CRSF && v != SER_SBUS) { reply("ERR TXSER 0 CRSF | 2 SBUS | -1 off\n"); return true; }

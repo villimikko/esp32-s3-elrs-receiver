@@ -26,25 +26,26 @@ static int frame_link(const link_info_t *l, uint8_t *out) {
 }
 static int frame_sbus(const uint16_t ch[16], bool missed, uint8_t *out) { out[0] = 0x0F; pack11(ch, out + 1); out[23] = missed ? 4 : 0; out[24] = 0; return 25; }
 
-// Which packets count. The 14-bit checksum with the slot number passes by chance once in 16384, so after GATE_GAP lost slots in a row a packet only opens
-// the gate, and the next good one within GATE_GAP slots counts. It also has to come at its time: not more than 3 us early or 20 us late (some transmitters
-// send single packets 17 us late); the decoder itself accepts +-34 us (250 Hz) or +-17 us (500 Hz).
-// A repaired packet (the decoder tried 15 combinations) counts only right after good ones, with the sticks close to the last values and the same arm switch;
-// its other switches are not used.
-enum { GATE_GAP = 4, GATE_NEAR = 64 };
-typedef struct { int32_t last; bool open; uint8_t p[8]; bool have; unsigned opened, late, far; } gate_t;
+// Which packets count. The 14-bit checksum with the slot number passes by chance once in 16384. So:
+// - After GATE_GAP lost slots in a row a packet only opens the gate; the next good one within GATE_GAP slots counts.
+// - A packet with a stick more than GATE_JUMP (16 % of its way) from the last value, or another arm switch, waits until the next one says the same: 4 ms.
+// Noise after a loss gets 4 slots in which one packet would do, and random sticks and arm switch pass the second rule once in 200: 4 / 16384 / 200, one wrong
+// packet in 800000 losses.
+// - A repaired packet (the decoder tried 15 combinations) counts only close to the last values too, and its other switches are not used.
+enum { GATE_GAP = 4, GATE_JUMP = 160 };
+typedef struct { int32_t last; bool open, have; uint8_t p[8], wait[8]; unsigned opened, jumps, far; } gate_t;
 static int gate_stick(const uint8_t *p, int c) { uint64_t v = 0; for (int i = 0; i < 5; i++) v |= (uint64_t)p[1 + i] << (8 * i); return (int)(v >> (10 * c) & 1023); }
-// slot: number of this good packet; late: in us, + means late
-static bool gate_packet(gate_t *g, int32_t slot, int late, bool repaired, const uint8_t *p) {
+static bool gate_near(const uint8_t *p, const uint8_t *q) {
+    for (int c = 0; c < 4; c++) if (abs(gate_stick(p, c) - gate_stick(q, c)) > GATE_JUMP) return false;
+    return !((p[6] ^ q[6]) & 128);
+}
+static bool gate_packet(gate_t *g, int32_t slot, bool repaired, const uint8_t *p) {        // slot: number of this good packet
     const bool near = slot - g->last <= GATE_GAP;
-    if (late < -3 || late > 20) { g->late++; return false; }
-    if (repaired) {
-        bool ok = near && g->open && g->have && !((p[6] ^ g->p[6]) & 128);
-        for (int c = 0; c < 4; c++) if (abs(gate_stick(p, c) - gate_stick(g->p, c)) > GATE_NEAR) ok = false;
-        if (!ok) g->far++;
-        return ok;
-    }
-    g->last = slot; g->open = near; if (!near) { g->opened++; return false; }
-    if ((p[0] & 3) == 0) { memcpy(g->p, p, 8); g->have = true; }
-    return true;
+    if (repaired) { const bool ok = near && g->open && g->have && gate_near(p, g->p); g->far += !ok; return ok; }
+    g->last = slot; g->open = near; g->opened += !near;
+    if ((p[0] & 3) != 0) return false;                             // no sticks in it
+    const bool same = g->have && gate_near(p, g->p), again = near && gate_near(p, g->wait);
+    memcpy(g->wait, p, 8); if (!near) return false;
+    if (!same && !again) { g->jumps++; return false; }
+    memcpy(g->p, p, 8); g->have = true; return true;
 }
