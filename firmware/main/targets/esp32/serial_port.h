@@ -133,12 +133,21 @@ static void ser_button_led(uint32_t now) {
     const uint32_t t=now%1000; const int on=held>=4000 ? t%100<50 : held>=1000 ? t%250<125 : bind_run ? t<80 || (t>=200 && t<280) : !out_lost ? 1 : t<100;
     if (on!=shown) { shown=on; gpio_set_level(GPIO_NUM_21,!on); }
 }
+// As on an ordinary receiver: nothing heard from the transmitter since power-on for wifi_after seconds: Wi-Fi page. Never after a link has been there (a loss
+// while driving), nor in bind mode, nor once somebody has given commands over USB. The page closes after 5 minutes and the receiver listens again.
+static uint16_t wifi_after=60; static bool usb_used, wifi_test;       // wifi_after 0: off
+static void ser_auto_wifi(uint32_t now) {
+    static bool heard; static uint32_t from; if (!from) from=now|1;
+    if (out_seen || combo.rx.match_count) heard=true;
+    if (!wifi_after || bind_run || (!wifi_test && (heard || usb_used)) || now-from<wifi_after*1000u) return;
+    ELRS_REPLY("TXS no transmitter heard: Wi-Fi page\n"); elrs_set_setup_flag(1); vTaskDelay(pdMS_TO_TICKS(20)); esp_restart();
+}
 static void ser_run(void *arg) {
     (void)arg; static crsf_stream_t in; unsigned seen=0; uint32_t t_rc=0, t_link=0; bool ever=false;
     for (;;) {
         ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(3));
         if (ser_again) { ser_again=false; ser_configure(); in.n=0; }
-        ser_uplink(); ser_button_led(out_clock());
+        ser_uplink(); ser_button_led(out_clock()); ser_auto_wifi(out_clock());
         if (bind_at && (int32_t)(out_clock()-bind_at)>=0) { ELRS_REPLY("TXS going to bind mode\n"); vTaskDelay(20); bind_start(); }
         if (!ser_open) continue;
         ser_receive(&in);
@@ -163,7 +172,7 @@ static void ser_run(void *arg) {
     }
 }
 static void ser_start(void) {
-    nvs_handle_t h; if (nvs_open("elrs",NVS_READONLY,&h)==ESP_OK) { nvs_get_u8(h,"ser",&ser_proto); nvs_get_u8(h,"serfs",&ser_last_pos); nvs_get_u8(h,"teamch",&team_ch); nvs_get_u8(h,"teampos",&team_pos); nvs_get_u8(h,"bindst",&bind_store); if (team_ch>15) team_ch=5; nvs_get_u8(h,"mavsrc",&ser_source); nvs_get_u8(h,"mavdst",&ser_target); nvs_get_u32(h,"serbaud",&ser_baud); nvs_close(h); }
+    nvs_handle_t h; if (nvs_open("elrs",NVS_READONLY,&h)==ESP_OK) { nvs_get_u8(h,"ser",&ser_proto); nvs_get_u8(h,"serfs",&ser_last_pos); nvs_get_u16(h,"wifiafter",&wifi_after); nvs_get_u8(h,"teamch",&team_ch); nvs_get_u8(h,"teampos",&team_pos); nvs_get_u8(h,"bindst",&bind_store); if (team_ch>15) team_ch=5; nvs_get_u8(h,"mavsrc",&ser_source); nvs_get_u8(h,"mavdst",&ser_target); nvs_get_u32(h,"serbaud",&ser_baud); nvs_close(h); }
     ser_again=true; if (!ser_task) xTaskCreatePinnedToCore(ser_run,"serial",3584,NULL,3,&ser_task,1);
 }
 static bool cfg_u8(const char *key, uint8_t v) { nvs_handle_t h; if (nvs_open("elrs",NVS_READWRITE,&h)!=ESP_OK) return false; const bool ok=nvs_set_u8(h,key,v)==ESP_OK && nvs_commit(h)==ESP_OK; nvs_close(h); return ok; }
@@ -217,6 +226,11 @@ static bool ser_command(const char *l) {
     if (!strcmp(l,"TXSERUL?")) { char t[220]; int n=0; for (int k=0; k<8; k++) { const uint8_t *q=ul_last[(ul_lastn+(unsigned)k)&7]; n+=snprintf(t+n,sizeof t-(size_t)n," %02x.%02x.%02x.%02x.%02x.%02x/%d",q[0],q[1],q[2],q[3],q[4],q[5],q[6]); } ELRS_REPLY("TXS up=%u%s\n",ul_lastn,t); return true; }
     if (!strcmp(l,"TXSERCH?")) { char t[160]; int n=0; for (int k=0; k<CHANNELS; k++) n+=snprintf(t+n,sizeof t-(size_t)n," %d",crsf_us(chan[k])); ELRS_REPLY("TXS channels us%s armed=%d power=%d team=%d mavlink=%d hybrid=%d hz=%d\n",t,(int)chan_armed,chan_power,(int)team_on,(int)combo.rx.mavlink,(int)combo.rx.hybrid,rp->hz); return true; }
     if (sscanf(l,"TXSERLOOP %d",&v)==1) { ser_loop=v!=0; ser_again=true; ELRS_REPLY("TXOK loop\n"); return true; }
+    if (!strcmp(l,"TXSERWIFITEST")) { wifi_test=true; ELRS_REPLY("TXOK as if nothing was ever heard\n"); return true; }       // test, until the restart
+    if (sscanf(l,"TXSERWIFI %d",&v)==1) {       // seconds without a transmitter until the Wi-Fi page, 0: never
+        nvs_handle_t h; if ((v && v<30) || v<0 || v>3600) { ELRS_REPLY("TXERR range\n"); return true; }
+        wifi_after=(uint16_t)v; bool ok=nvs_open("elrs",NVS_READWRITE,&h)==ESP_OK; if (ok) { ok=nvs_set_u16(h,"wifiafter",wifi_after)==ESP_OK && nvs_commit(h)==ESP_OK; nvs_close(h); }
+        ELRS_REPLY(ok ? "TXOK saved\n" : "TXERR nvs\n"); return true; }
     if (sscanf(l,"TXSERFS %d",&v)==1) { ser_last_pos=v!=0; ELRS_REPLY(cfg_u8("serfs",ser_last_pos) ? "TXOK saved\n" : "TXERR nvs\n"); return true; }
     if (!strncmp(l,"TXSERIN ",8)) { uint8_t b[60]; int n=0; unsigned x; for (l+=8; n<60 && sscanf(l,"%2x",&x)==1; l+=2) b[n++]=(uint8_t)x; if (ser_open && ser_loop) uart_write_bytes(SER_PORT,b,(size_t)n); ELRS_REPLY("TXOK bytes=%d\n",n); return true; }
     if (sscanf(l,"TXSER %d",&v)==1) { if (v!=-1 && (v<0 || v>SER_GPS)) ELRS_REPLY("TXERR protocol\n"); else { ser_set(v<0 ? SER_OFF : (uint8_t)v); ELRS_REPLY("TXOK saved\n"); } return true; }

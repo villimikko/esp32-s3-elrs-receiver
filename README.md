@@ -212,6 +212,7 @@ reports an error if it is off.
 Like an ordinary receiver, on the XIAO's pads D6 (out) and D7 (in): `TXSER 0` CRSF, 1 inverted CRSF, 2 SBUS, 3 inverted SBUS, 4 SUMD,
 5 DJI RS Pro, 6 HoTT sensors (one wire on D6), 7 MAVLink, 8 DisplayPort, 9 GPS receiver in, `TXSER -1` off (as delivered). Telemetry that comes in goes to the radio.
 The same settings, servo outputs, team race and binding are in the radio's ELRS script under the other devices, once replies are on (`TXON`).
+If no transmitter is heard for 60 seconds after power-on (as ELRS does), the Wi-Fi page opens by itself (`TXSERWIFI seconds`, 0: never); not after a link has been there.
 BOOT button: 1 to 4 s bind mode, longer: Wi-Fi page for the binding phrase and, with `partitions_ota.csv`, program updates (untested). Not yet tried with a flight controller or a real bind packet.
 
 ## Safety and law
