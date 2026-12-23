@@ -50,5 +50,5 @@ a = [entry(0, i) for i in range(n + 1)]; b = [entry(1, i) for i in range(n + 1)]
 check(all(e["children"] == [k for k in range(1, n + 1) if a[k]["parent"] == i] for i, e in enumerate(a) if e["type"] == 11), "menu: folders list their settings")
 check(all(e["value"] == e["lo"] and (e["type"] != 9 or e["hi"] == len(e["opts"]) - 1) for e in a if "value" in e), "menu: values and options")
 check(all(e["value"] == e["hi"] for e in b if "value" in e), "menu: settings can be changed, values out of range are refused")
-check(a[3]["hidden"] and not a[1]["hidden"] and a[18]["text"] == "7" and bind == ["30"], "menu: hidden setting, model number, bind command")
+check(a[3]["hidden"] and not a[1]["hidden"] and a[18]["text"] == "7" and bind == ["20"], "menu: hidden setting, model number, bind command")
 sys.exit(bad != 0)

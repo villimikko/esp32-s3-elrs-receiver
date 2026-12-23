@@ -32,7 +32,7 @@ static int menu_get(int id);                    // present value
 static bool menu_hidden(int id);
 static bool menu_set(int id, int v);            // checked against lo and hi already
 static void menu_send(const uint8_t *f, int n); // to whoever asked
-static uint8_t menu_step;                       // 0 idle, 3 busy
+static uint8_t menu_step;                       // 0 idle, 2 busy (3 would ask the user to confirm)
 static uint8_t *menu_text(uint8_t *to, const char *s) { const size_t n=strlen(s)+1; memcpy(to,s,n); return to+n; }
 static void menu_frame(uint8_t type, uint8_t to, const uint8_t *body, int n) {
     uint8_t f[64]; f[0]=0xC8; f[1]=(uint8_t)(n+4); f[2]=type; f[3]=to; f[4]=0xEC; memcpy(f+5,body,(size_t)n); f[5+n]=crsf_crc8(f+2,(unsigned)n+3); menu_send(f,n+6);
@@ -64,6 +64,6 @@ static void menu_message(const uint8_t *m, int len) {             // a checked f
         if (v<menu[id].lo || v>menu[id].hi) return;
         if (t!=T_COMMAND) { menu_set(id,v); return; }
         // Command: the radio sends 1 (start), then asks (6) for the result. The work begins at the first question, because the link goes away.
-        const bool ok=menu_set(id,v); menu_step=v<5 && ok ? 3 : 0; menu_entry(from,id,0);
+        const bool ok=menu_set(id,v); menu_step=v<5 && ok ? 2 : 0; menu_entry(from,id,0);
     }
 }
