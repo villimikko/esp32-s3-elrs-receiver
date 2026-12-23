@@ -16,6 +16,7 @@ static struct {
     bool data_wait;
     uint8_t data_ack_prev;
     int64_t data_cooldown;
+    int64_t data_time;         // when the last data reply was sent: only a packet from later can confirm it
     unsigned data_sent, data_acks;
     int64_t started, last_ack_time;
 } combo;
@@ -24,7 +25,6 @@ static struct {
 // when the receiver drops lock and starts a new packet history.
 static void combo_record(const uint8_t *p, int32_t slot, int64_t stamp, int index,
                          int rssi, int snr, int latency, bool complete) {
-    if (!complete) return;              // keep reconstructed packets out of the measured statistics
     record_frame(&combo.rx,p,slot,stamp,dual.base,combo.u4,dual.u5,index,rssi,snr,latency);
     if (combo.rx.rejected_sync) combo.inhibited=true;
 }
@@ -83,7 +83,10 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     combo.candidates++;
     if (!data_len) data_next();
     const int parts=data_parts(rp->nb==13 ? 10 : 5);
-    if (combo.data_wait && snap.dl_ack_valid && snap.dl_ack != combo.data_ack_prev) {
+    // Nothing decoded since our last data reply (telemetry 1:2 while decoding runs behind): no news about it yet. Sending the piece again now
+    // would flip the transmitter's confirmation bit twice (piece 1), and the next piece would count as confirmed without having arrived.
+    const bool news = snap.rc_time > combo.data_time;
+    if (combo.data_wait && news && snap.dl_ack_valid && snap.dl_ack != combo.data_ack_prev) {
         combo.data_wait=false;
         if (clean_data_ch>=0) { clean_power(true); clean_learn(true); } clean_prev=1; clean_misses=0;
         combo.data_acks++;
@@ -91,10 +94,10 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
         if ((int)combo.data_state < parts - 1) combo.data_state++;
         else { combo.data_state=0; combo.data_cooldown=now+1000000; data_next(); }
     }
-    if (combo.data_wait && clean_data_ch>=0) { clean_power(false); clean_learn(false); clean_prev=0;
+    if (combo.data_wait && news && clean_data_ch>=0) { clean_power(false); clean_learn(false); clean_prev=0;
         if (++clean_misses>=8) { combo.data_wait=false; combo.data_state=0; clean_misses=0; clean_restarts++; } }
-    bool stats_now = combo.data_state == 0 && !combo.data_wait &&
-                     (now < combo.data_cooldown || (combo.attempts % 4) == 0);
+    bool stats_now = (combo.data_wait && !news) || (combo.data_state == 0 && !combo.data_wait &&
+                     (now < combo.data_cooldown || (combo.attempts % 4) == 0));
     bool use_data = !stats_now && (combo.data_state!=0 || combo.data_wait || !clean_crowded(ch));
     const unsigned pkg = (int)combo.data_state < parts - 1 ? combo.data_state + 1 : 0;
     int64_t launch=sfd+snap.latency-rp->launch;
@@ -137,6 +140,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     if (combo.rf && (blocked || snap.latency<0 || snap.latency>400 ||
                      snap.sync_slot>=snap.rc_slot || snap.rc_slot>=slot)) return false;
     if (!prepare_stats(&snap,slot,updated,seed,pkt)) return false;
+    if (use_data && combo.data_wait && snap.rc_time > combo.data_time && snap.dl_ack != combo.data_ack_prev) use_data=false;      // confirmed since the first look
     if (use_data) {
         prepare_data(pkt,pkg,slot,seed);
         combo.data_ack_prev=snap.dl_ack;
@@ -155,7 +159,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
         (int)slot,ch,status,(int)use_data,pkg,clean_prev,snap.latency,(int)(updated-launch),snap.rssi,pkt[4],clean_shift,clean_amp);
     clean_prev=-1;
     if (status) combo.errors++;
-    if (use_data) combo.data_sent++;
+    if (use_data) { combo.data_sent++; combo.data_time=esp_timer_get_time(); }
     combo.after=esp_timer_get_time();
     return true;
 }

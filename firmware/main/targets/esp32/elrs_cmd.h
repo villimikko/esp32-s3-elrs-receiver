@@ -12,11 +12,11 @@
 #include "esp_timer.h"
 #include "driver/gptimer.h"
 // Stops this core until shortly before time t (us): cooler than waiting in a loop. A timer interrupt wakes it.
-static int nap_on = 1; static int64_t nap_us;
+static int nap_on = 1; static bool nap_rate; static int64_t nap_us;      // nap_rate: too fast a rate, decoding needs all the time
 static bool IRAM_ATTR nap_wake(gptimer_handle_t h, const gptimer_alarm_event_data_t *e, void *a) { return false; }
 static void core_nap(int64_t t) {
     static gptimer_handle_t h; static bool failed;
-    if (!nap_on || failed) return;
+    if (!nap_on || nap_rate || failed) return;
     if (!h) {
         const gptimer_config_t c = {.clk_src = GPTIMER_CLK_SRC_DEFAULT, .direction = GPTIMER_COUNT_UP, .resolution_hz = 1000000};
         const gptimer_event_callbacks_t cb = {.on_alarm = nap_wake};
@@ -427,6 +427,8 @@ typedef struct {
 } elrs_dual_t;
 static elrs_dual_t dual;
 static int8_t *dual_buf[2];
+// The idle task must run now and then (task watchdog, 5 s). Waiting for the next tick takes up to 1 ms and often costs a packet: once a second is enough.
+static void idle_turn(void) { static int64_t last; const int64_t now = esp_timer_get_time(); if (now - last > 1000000) { last = now; vTaskDelay(1); } }
 static int8_t *dual_hi; static unsigned dual_split = 16380;
 static QueueHandle_t dual_jobs, dual_free;
 static float dual_offs[16]; static int dual_nch;
@@ -765,7 +767,7 @@ static void dual_worker(void *arg) {
                 for (int i = 0; i < 240; i++) if (dual.cand[i]) { if (nc < 3) probe_k[nc] = i; nc++; K1 = i; }
                 if (nc == 0) { dual.phase = false; ok = false; dual.dbg_reset++; }
                 else if (fast && nc <= 3) { probe_n = nc; probe_start(0, n_abs >> rp->hop); dual.locked = true; dual.lock_t = t_sfd; probe_stat[0]++; }
-                else if (nc == 1) { dual.locked = true; dual.idx_ref = K1; dual.lock_t = t_sfd; }
+                else if (nc == 1) { dual.locked = true; dual.idx_ref = K1; dual.lock_t = t_sfd; trial = 0; }
             }
             good = ok;
             if (!ok && j.locked) dual.fail_run = fails + 1;          // a valid packet with the wrong slot number is no proof of the lock
@@ -776,6 +778,8 @@ static void dual_worker(void *arg) {
                     dual.res_abs += (uint64_t)e; dual.res_n++; if (e > dual.res_max) dual.res_max = e;
                 }
                 dual.t_ref += (t_sfd - pred) / 2;
+                if (dual.locked && !j.locked && type == 2 && combo.active) {       // the SYNC packet that gave the lock: it also names the telemetry ratio
+                    combo.rx = (history_t){0}; combo_record(d[0].payload,n_abs,t_sfd,d[0].payload[1],j.rssi,j.snr_q4,0,true); }
                 if (dual.locked && j.locked) {
                     clock_learn(t_sfd, n_abs, true);
                     dual.valid++; if (dual.valid%8==0) clean_send(1,&j,&d[0]);
@@ -994,6 +998,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
     int64_t rate_t = esp_timer_get_time(); bool after_reply = false;
 #define NLOCK ((unsigned)rp->ncap)
     dual.start = esp_timer_get_time();
+    nap_rate = rp->us < 4000;
     uint64_t w_wait = 0, w_acq = 0; unsigned caps = 0;
     int32_t last_slot = -1000000;
     int64_t next_status = dual.start + 1000000; unsigned last_valid = 0;
@@ -1030,7 +1035,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                 combo.data_wait = false; combo.data_state = 0; combo.data_cooldown = 0; combo.last_ack_time = 0; combo.started = tw0;
                 if (rp->slow) { slow_sf = 0; if (rp->slow == 2) flrc_init(dual.sync); } else prep_chirps();      // they share memory
                 for (int q = 0; q < nbuf; q++) xQueueSend(dual_free, &tk[q], 0);
-                last_slot = -1000000; clean_last_whole = 0; rate_t = tw0;
+                last_slot = -1000000; clean_last_whole = 0; rate_t = tw0; nap_rate = rp->us < 4000;
             }
         }
         if (autorun) {
@@ -1130,7 +1135,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             c->late = phase ? (int)(combo_adc_time - t_start) : 0; c->t0 = combo_adc_time; c->rssi = (int16_t)phy_get_rssi(); c->snr_q4 = c->rssi * 4 - (int16_t)phy_get_noise_floor();
             __asm__ volatile("memw" ::: "memory"); c->end = good ? 1 : -1;
             caps++;
-            if ((k & (rp->pipe ? 63 : 7)) == (rp->pipe ? 63 : 7)) vTaskDelay(1);      // for the idle task; costs a packet at the fast rates
+            idle_turn();
             continue;
         }
         if (phase) {
@@ -1176,7 +1181,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             // the packet before a reply: record only its first half (all 64 data bits), then reply, then filter it
             before_reply = combo.active && locked && split_mode && dual.hop && clean_fs4_now && tune.on && reply_late && tx_quick && !tune.dual &&
                            rp->code == 27 && combo.rx.denom && !((n + 1) & (combo.rx.denom - 1));
-            j.early = !locked ? 0 : before_reply || after_reply ? 10 : clean_early;     // half recordings: the last data symbol must fit
+            j.early = !locked ? 0 : before_reply || after_reply ? half_early : clean_early;     // half recordings: the last data symbol must fit
             after_reply = before_reply;
             int64_t t_start = t_ref + ((int64_t)(n - n_ref) * (int64_t)P) +
                               (dual.r250 ? (int64_t)R250_AIM_US - j.early : -(int64_t)(target / SPS));
@@ -1219,16 +1224,16 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                 clean_time(5, (int)(esp_timer_get_time()-combo_adc_time));
                 clean_last_whole = 1;
                 xQueueSend(dual_jobs, &j, portMAX_DELAY);
-                if ((k & 31) == 31) vTaskDelay(1);
+                idle_turn();
                 continue;
             }
             clean_last_whole = 0;
             if (j.locked) {
                 if (before_reply) {        // playback overwrites the start of the recording: keep a copy
                     memcpy(late_keep, (const void *)ELRS_SAMPLES, LATE_KEEP*4);
-                    reply_now = true; combo_slot(t_ref, n_ref, idx_ref); reply_now = false;
+                    reply_now = true; const bool sent = combo_slot(t_ref, n_ref, idx_ref); reply_now = false;
                     memcpy((void *)ELRS_SAMPLES, late_keep, LATE_KEEP*4);
-                    elrs_tuned_mhz = 0;
+                    if (sent) elrs_tuned_mhz = 0;          // without a reply the radio is still tuned: a needless retune would make the next recording late
                 }
                 int64_t w0 = esp_timer_get_time();
                 xQueueReceive(dual_free, &b, portMAX_DELAY);
@@ -1259,7 +1264,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                 xQueueReceive(dual_free, &tk[0], portMAX_DELAY);
                 for (int q = 0; q < nbuf; q++) xQueueSend(dual_free, &tk[q], 0);
             }
-            if ((k & 31) == 31) vTaskDelay(1);
+            idle_turn();
             continue;
         }
 #endif

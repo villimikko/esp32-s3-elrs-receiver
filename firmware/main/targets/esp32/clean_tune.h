@@ -75,6 +75,7 @@ static inline void clean_shadow_sync(unsigned b0, int ini, unsigned crc_hi) {
 static int clean_acq_fails = 8, clean_synclock = 1; static unsigned clean_synclocks, clean_aq[5];
 static int clean_sync14 = 1;   // locked: SYNC must carry the full 14-bit base seed (was 6 bits = 1/64 false accept)
 static int clean_rssi_mid = 1; static int16_t clean_mid_rssi;
+static int half_early=0;                   // the same for the half recording before a reply
 static int clean_early=45;                 // capture starts this much earlier, us (TXEARLY)
 static int clean_plan=7500; static int clean_plan_dual=11500;               // a reply is planned (and listening stops) when its SFD is this close, us
 static int clean_lead=2200;                // radio setup starts this many us before launch

@@ -28,6 +28,8 @@ static int encode_li_any(const uint8_t bytes[8], uint8_t *bins, int sf, int cr) 
     return n;
 }
 
+// Link statistics carry a piece number too. 0 would end a message that the transmitter has half received; this one it ignores (30 in Full modes).
+#define STATS_INDEX 126
 #define UL_RESYNC 14u                   // ELRS_MSP_MAX_PACKAGES: 65-byte buffer / 5 bytes + 1
 static uint8_t elrs_model = 255;        // our model number for Model Match, 255 = off
 
@@ -121,9 +123,9 @@ static bool prepare_stats(const history_t *h, int32_t slot, int64_t launch,
     unsigned good = __builtin_popcountll(h->valid & ((UINT64_C(1) << count)-1));
     if (good < 12) return false;
     memset(pkt,0,8);
-    pkt[1] = h->ul_confirm ? 128 : 0;
+    pkt[1] = (h->ul_confirm ? 128 : 0) | STATS_INDEX;
     pkt[2] = -h->rssi;
-    pkt[3] = h->model == elrs_model ? 128 : 0;        // the radio warns on a mismatch, as with a real receiver
+    pkt[3] = ((h->model ^ elrs_model) & 63) == 0 ? 128 : 0;        // the radio warns on a mismatch, as with a real receiver
     const unsigned expected = 64 - 64/h->denom, lq = (100*good + expected/2)/expected;
     pkt[4] = lq > 100 ? 100 : lq;
     pkt[5] = (uint8_t)h->snr_q4;
