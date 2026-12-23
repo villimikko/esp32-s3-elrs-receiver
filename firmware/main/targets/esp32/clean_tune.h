@@ -15,6 +15,10 @@ typedef struct {
     int gsel, gval;        // analog gain trial: 1 loopback gain word, 2 its third argument, 3 TX power-up argument
 } clean_tune_t;
 static clean_tune_t tune = {0, 1632, 32, 80, 64, -84, -180, 0, 0, 0, 0, 0};   // on=0: no transmit until TXON   // measured best on the bench
+// Longer chirps at 250 and 500 Hz: 2600 and 1200 samples instead of 1632 and 816, at 25/32 of the amplitude. The mean power stays just below
+// the short ones' (25*25*2600 < 32*32*1632), the peak is lower, and the receiver gets more of each symbol. Off until TXLONG 1.
+static int clean_long;
+enum { LONG_NS6=2600, LONG_NS5=1200 };
 static volatile int clean_worker_busy;
 static unsigned clean_fallback, clean_dual_used;
 static int clean_last_status, clean_min_slack = 1 << 30;

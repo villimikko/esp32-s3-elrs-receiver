@@ -149,6 +149,7 @@ static __attribute__((noinline)) void clean_poll(void) {
         portEXIT_CRITICAL(&dual.mux);
         ELRS_REPLY("TXOK unlock\n"); return; }
     if (sscanf(l,"TXFINE %d %d %d %d",&fine_on,&fine_flags,&fine_list,&fine_wide)>=1) { ELRS_REPLY("TXOK fine=%d flags=%d ok=%u miss=%u quick=%u predicted=%u full=%u listed=%u n=%d offset=%.2f dt=%.1f moves=%u e=%.3f,%.3f\n",fine_on,fine_flags,fine_ok,fine_miss,fine_look[0],fine_look[1],fine_look[2],fine_listed,fine_track.n,(double)fine_track.cfo,(double)fine_track.dt,fine_moves,(double)(fine_e[0]/(fine_e[1]+1)),(double)(fine_e[2]/(fine_e[1]+1))); return; }
+    if (sscanf(l,"TXLONG %d",&part)==1) { clean_long=part!=0; prep_chirps(); ELRS_REPLY("TXOK long=%d\n",clean_long); return; }
     if (sscanf(l,"TXMIRROR %d",&part)==1) { elrs_mirror=part; ELRS_REPLY("TXOK mirror=%d\n",(int)elrs_mirror); return; }       // test: with the wrong value nothing may be received
     if (!strcmp(l,"TXPRB?")) { ELRS_REPLY("TXS probe on=%d started=%u passed=%u next=%u givenup=%u\n",(int)probe,probe_stat[0],probe_stat[1],probe_stat[2],probe_stat[3]); return; }     // trial of a new lock
     if (!strcmp(l,"TXACQ?")) { char b[200]; snprintf(b,sizeof b,"TXS acq phase=%d locked=%d stage=%d sfd=%u acq=%u resets=%u synclocks=%u caps=%u inphase=%u tries=%u found=%u payload=%u got=%u crc=%u valid=%llu t=%lld\n",
@@ -175,7 +176,7 @@ static __attribute__((noinline)) void clean_poll(void) {
     t.ns&=~7;
     // Measured 2026-12-20: backoff does not change IQ playback level, amplitude does (32 -> 128 was +12 dB).
     // So amplitude itself is the level limit. gsel/gval (analog gain trials) are only accepted at reduced amplitude.
-    if (t.dual<0||t.dual>1||t.ns<800||t.ns>(t.dual?3120:2600)||t.amp<4||t.amp>32||t.backoff<80||t.backoff>139||
+    if (t.dual<0||t.dual>1||t.ns<800||t.ns>(t.dual?3120:2600)||t.amp<1||t.amp>32||t.backoff<80||t.backoff>139||
         (t.gsel && t.amp>8)||t.gsel<0||t.gsel>3||t.gval<0||t.gval>1023||
         t.taper<0||t.taper>CLEAN_TMAX||abs(t.mi)>1000||abs(t.mq)>1000||abs(t.di)>2000||abs(t.dq)>2000) { ELRS_REPLY("TXERR range\n"); return; }
     tune=t;

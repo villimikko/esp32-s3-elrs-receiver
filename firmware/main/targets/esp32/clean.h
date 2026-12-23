@@ -11,7 +11,7 @@ static DRAM_ATTR const uint32_t clean_conj __attribute__((aligned(16))) = 0x3ffu
 static void prep_chirps(void) {
     clean_amp=clean_dyn && clean_steps[clean_step]<tune.amp ? clean_steps[clean_step] : tune.amp;
     const int period=640<<rp->sf;             // samples per symbol * 13
-    const float a=clean_amp, mi=tune.mi*1e-4f, mq=tune.mq*1e-4f, di=tune.di*.01f, dq=tune.dq*.01f;
+    const float a=clean_long && !rp->slow ? clean_amp*(25.f/32) : clean_amp, mi=tune.mi*1e-4f, mq=tune.mq*1e-4f, di=tune.di*.01f, dq=tune.dq*.01f;
     for (unsigned n=0; n<CLEAN_RING; ++n) {
         float t=(n*13u%period)/(float)period;
         float ph=2*(float)M_PI*(1<<(rp->sf-1))*(t*t-t), c=a*cosf(ph), s=(elrs_mirror ? -a : a)*sinf(ph);
@@ -74,15 +74,16 @@ static void IRAM_ATTR clean_fill(uint32_t *d, unsigned code, unsigned len, bool 
     __asm__ volatile("memw" ::: "memory");
 }
 // 500 Hz leaves too little time between symbols: work out the soft edges of the next one while this one plays, then only copy.
-// SF5 uses only the first 2400 words of the chirp table, so its end is free for them.
+// SF5 uses only the first 2800 words of the chirp table and long SF6 chirps 5710, so its end is free for them.
+_Static_assert(((63*640+6)/13+2)+LONG_NS6 <= CLEAN_RING-2*CLEAN_TMAX, "soft edges overlap the chirp table");
 #define clean_edge ((uint32_t (*)[CLEAN_TMAX])(WAVES+CLEAN_RING-2*CLEAN_TMAX))
-static void IRAM_ATTR clean_edges(unsigned code, unsigned len) {
+static void IRAM_ATTR clean_edges(unsigned code, unsigned len, int taper) {
     const uint32_t *s=WAVES+(code>=64 ? 0 : (((code*640+6)/13+2)&~3u)), x=code>=64 ? clean_conj : 0;
-    for (int k=0; k<SF5_TAPER; k++) { clean_edge[0][k]=clean_scale(s[k]^x,clean_win[k]); clean_edge[1][k]=clean_scale(s[len-1-k]^x,clean_win[k]); }
+    for (int k=0; k<taper; k++) { clean_edge[0][k]=clean_scale(s[k]^x,clean_win[k]); clean_edge[1][k]=clean_scale(s[len-1-k]^x,clean_win[k]); }
 }
-static void IRAM_ATTR clean_fill_fast(uint32_t *d, unsigned code, unsigned len) {
+static void IRAM_ATTR clean_fill_fast(uint32_t *d, unsigned code, unsigned len, int taper) {
     clean_copy(d,WAVES+(code>=64 ? 0 : (((code*640+6)/13+2)&~3u)),len,code>=64);
-    for (int k=0; k<SF5_TAPER; k++) { d[k]=clean_edge[0][k]; d[len-1-k]=clean_edge[1][k]; }
+    for (int k=0; k<taper; k++) { d[k]=clean_edge[0][k]; d[len-1-k]=clean_edge[1][k]; }
     __asm__ volatile("memw" ::: "memory");
 }
 static inline void IRAM_ATTR clean_dac_start(unsigned len) {
@@ -100,7 +101,7 @@ static int IRAM_ATTR clean_dac_wait(uint32_t start, unsigned len) {
 static __attribute__((noinline)) int IRAM_ATTR combo_play(uint32_t first, bool rf) {     // noinline: inlined, it would run from flash
     if (!rf) return -8;
     const bool dual=tune.dual && clean_dual_ok && rp->sf==6;
-    const unsigned period=640u<<rp->sf, ns=rp->sf==5 ? 816 : tune.dual && !dual && tune.ns>1728 ? 1728 : tune.ns;     // SF5: same share of the symbol
+    const unsigned period=640u<<rp->sf, ns=rp->sf==5 ? (clean_long ? LONG_NS5 : 816) : clean_long && !dual ? LONG_NS6 : tune.dual && !dual && tune.ns>1728 ? 1728 : tune.ns;     // SF5: same share of the symbol
     if (dual) clean_dual_used++;
     uint32_t *const buf[2]={IQ_BUFFER, dual ? CLEAN_BANK1 : IQ_BUFFER};
     static const uint32_t own[2]={4u,2u};
@@ -112,8 +113,8 @@ static __attribute__((noinline)) int IRAM_ATTR combo_play(uint32_t first, bool r
         if (plan[n]==65) { if (dual) len[items-1]+=784; quarters++; continue; }
         code[items]=plan[n]; len[items]=ns; at[items++]=quarters; quarters+=4;
     }
-    const bool sf5=rp->sf==5;
-    if (sf5) { clean_edges(code[0],len[0]); clean_fill_fast(buf[0],code[0],len[0]); } else clean_fill(buf[0],code[0],len[0],true,!dual);
+    const bool sf5=rp->sf==5 || (clean_long && !dual); const int taper=rp->sf==5 ? SF5_TAPER : tune.taper;       // prepare edges while playing
+    if (sf5) { clean_edges(code[0],len[0],taper); clean_fill_fast(buf[0],code[0],len[0],taper); } else clean_fill(buf[0],code[0],len[0],true,!dual);
     for (unsigned k=0; k<items; ++k) {
         const unsigned b=k&1;
         const uint32_t target=first+(at[k]*period*6u+26)/52;
@@ -128,7 +129,7 @@ static __attribute__((noinline)) int IRAM_ATTR combo_play(uint32_t first, bool r
         clean_dac_start(len[k]);
         const bool more=k+1<items;
         if (dual && more) clean_fill(buf[b^1],code[k+1],len[k+1],false,k+2==items);
-        if (sf5 && more) clean_edges(code[k+1],len[k+1]);
+        if (sf5 && more) clean_edges(code[k+1],len[k+1],taper);
         const int filled=esp_cpu_get_cycle_count()-start;
         if ((dual || sf5) && more && filled>clean_fill_max) clean_fill_max=filled;
         const int r=clean_dac_wait(start,len[k]);
@@ -136,7 +137,7 @@ static __attribute__((noinline)) int IRAM_ATTR combo_play(uint32_t first, bool r
         const int over=(int)(esp_cpu_get_cycle_count()-start)-(int)len[k]*6;
         if (over>clean_dac_over) clean_dac_over=over;
         if (r) { clean_fail_at=k; return r; }
-        if (!dual && more) { if (sf5) clean_fill_fast(buf[0],code[k+1],len[k+1]); else clean_fill(buf[0],code[k+1],len[k+1],true,true); }
+        if (!dual && more) { if (sf5) clean_fill_fast(buf[0],code[k+1],len[k+1],taper); else clean_fill(buf[0],code[k+1],len[k+1],true,true); }
     }
     while ((int32_t)(esp_cpu_get_cycle_count()-first)<(int)((quarters*period*6u+26)/52)) {}
     return 0;

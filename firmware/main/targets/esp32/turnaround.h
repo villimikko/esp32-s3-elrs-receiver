@@ -21,7 +21,7 @@ _Static_assert(CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ == 240, "clock");
 #include "clean.h"
 static int slow_play(uint32_t first);         // slow_reply.h
 static bool reply_late=true, reply_now;       // reply between recording and filtering the packet before it (250 Hz); in that call now
-enum { LATE_SETUP=560, LATE_KEEP=1728 };       // us kept for the setup in that case; words of the recording that playback overwrites
+enum { LATE_SETUP=560, LATE_KEEP=LONG_NS6 };       // us kept for the setup in that case; words of the recording that playback overwrites
 static int tx_setup, tx_setup_max, tx_back, tx_back_max;
 #define late_keep CLEAN_BANK1                  // the second half of a whole packet; not in use during a half recording and the reply
 // Radio to transmit, one packet at time `launch`, radio back to receive. 0: sent.
