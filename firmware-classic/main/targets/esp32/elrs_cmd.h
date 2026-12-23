@@ -484,6 +484,7 @@ static inline bool elrs_uart_pending(void) { size_t n = 0; uart_get_buffered_dat
 static uint64_t prof[5]; static unsigned profn[2];
 #include "fir_ddc.h"
 #include "combo.h"
+#include "serial_port.h"
 #include "link_cmd.h"
 static void dual_worker(void *arg) {
     (void)arg;
@@ -676,7 +677,9 @@ static void dual_worker(void *arg) {
                     dual.last_t = t_sfd;
                 }
             }
+            const bool counts = ok && j.locked && dual.locked;
             portEXIT_CRITICAL(&dual.mux);
+            if (counts && combo.active) ser_packet(d[0].payload, n_abs, t_sfd, j.rssi, j.snr_q4);
         }
         dual.busy_us += esp_timer_get_time() - tb; prof[4] += esp_timer_get_time() - tb;
 #if CONFIG_FREERTOS_NUMBER_OF_CORES < 2
