@@ -213,8 +213,8 @@ idf.py -C firmware-c3 -p /dev/ttyACM0 flash
 ```
 
 `BIND <your binding phrase>` stores the binding. `LINK 60 250` or `LINK 60 500` listens for 60 seconds at that rate and then prints the
-packet counts; it does not find the rate by itself. `TXON` before `LINK` turns telemetry replies on (off at boot); 500 Hz replies are written
-but not tested on the air. A hardware watchdog restarts the chip if a reply hangs.
+packet counts; it does not find the rate by itself. `TXON` before `LINK` turns telemetry replies on (off at boot); 500 Hz replies were tested on the air once,
+for 15 seconds. A hardware watchdog restarts the chip if a reply hangs.
 
 **ESP8266** (4 MB flash, USB serial at 921600 baud). Needs the Arduino ESP8266 core 3.1.2; arduino-cli example:
 

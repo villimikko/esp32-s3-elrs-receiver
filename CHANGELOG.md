@@ -6,8 +6,20 @@ its source. The chips have separate folders; a version says which of them it cha
 ## Not released yet
 
 **Fixed**
-- **All binding phrases on the classic ESP32, ESP32-C3 and ESP8266 too**, for receiving and for replies. Checked on a PC with each chip's own decoder: signals of
-  both kinds are received equally well. Not yet tried on the boards or with a real transmitter on such a phrase.
+- **All binding phrases on the classic ESP32, ESP32-C3 and ESP8266 too**, for receiving and for replies. Each chip's own decoder receives both kinds equally well on
+  a PC. On the boards the classic ESP32 and the ESP32-C3 were checked with a phrase that already worked; a phrase of the other kind has not been tried
+  with a real transmitter on any chip.
+- **ESP32-C3: 244 instead of 196 packets/s at 250 Hz** with an ESP8285 transmitter module (246 sent). That module sends a packet 17 us late every 25 ms, and the
+  decoder refused those. The ESP8266 code has the same change, not tried on the board.
+
+**Measured with this version** (one short run each, indoors, 23 December 2026)
+
+| | 250 Hz, replying | 500 Hz, replying | Data replies confirmed |
+|---|---:|---:|---|
+| Classic ESP32 | 246/s | 463/s | 56 of 57, 33 of 33 |
+| ESP32-C3, another room | 244/s | 489/s | 39 of 42, 30 of 32 |
+
+500 Hz replies from the ESP32-C3 were on the air for the first time.
 
 **Cooler (ESP32-S3)**
 - At 250 Hz the sensor inside the chip settled at 49 °C instead of 56 °C (same board, same place, 8 minutes per setting, same number of packets). The receiver is
