@@ -75,7 +75,7 @@ static __attribute__((noinline)) void clean_poll(void) {
         return;
     }
     int part2;
-    if (sscanf(l,"TXNOISE %d %d %d",&part,&part2,&clean_down)>=2) { clean_noise=part; clean_burst_us=part2; clean_noise_table(part2 ? 20000 : part);
+    if (sscanf(l,"TXNOISE %d %d %d",&part,&part2,&clean_down)>=2) { clean_noise=0; clean_nmem=stream_small; if (rp->slow) { ELRS_REPLY("TXERR rate\n"); return; } clean_noise=part; clean_burst_us=part2; clean_noise_table(part2 ? 20000 : part);
         ELRS_REPLY("TXOK noise signal=%u quiet=%d table=%d\n",(unsigned)clean_sig,clean_low,clean_ntab!=NULL); clean_low=1<<20; return; }
     if (sscanf(l,"TXWHOLE %d",&part)==1) { clean_whole=part!=0; ELRS_REPLY("TXOK whole\n"); return; }
     if (!strcmp(l,"TXB?")) {
@@ -148,7 +148,7 @@ static __attribute__((noinline)) void clean_poll(void) {
         combo.rx = (history_t){0}; dual.phase = false; dual.locked = false; dual.nonce_stage = 0; dual.fail_run = 0; dual.dbg_reset++;
         portEXIT_CRITICAL(&dual.mux);
         ELRS_REPLY("TXOK unlock\n"); return; }
-    if (sscanf(l,"TXFINE %d %d %d %d",&fine_on,&fine_flags,&fine_list,&fine_wide)>=1) { ELRS_REPLY("TXOK fine=%d flags=%d ok=%u miss=%u quick=%u predicted=%u full=%u listed=%u n=%d offset=%.2f dt=%.1f moves=%u e=%.3f,%.3f\n",fine_on,fine_flags,fine_ok,fine_miss,fine_look[0],fine_look[1],fine_look[2],fine_listed,fine_track.n,(double)fine_track.cfo,(double)fine_track.dt,fine_moves,(double)(fine_e[0]/(fine_e[1]+1)),(double)(fine_e[2]/(fine_e[1]+1))); return; }
+    if (sscanf(l,"TXFINE %d %d %d %d",&fine_on,&fine_flags,&fine_list,&fine_wide)>=1) { ELRS_REPLY("TXOK fine=%d flags=%d ok=%u miss=%u quick=%u predicted=%u full=%u listed=%u n=%d offset=%.2f dt=%.1f noise=%u again=%u again_us=%d left=%d leftmin=%d moves=%u e=%.3f,%.3f\n",fine_on,fine_flags,fine_ok,fine_miss,fine_look[0],fine_look[1],fine_look[2],fine_listed,fine_track.n,(double)fine_track.cfo,(double)fine_track.dt,fine_noise,fine_rounds,fine_us,fine_left,fine_left_min,fine_moves,(double)(fine_e[0]/(fine_e[1]+1)),(double)(fine_e[2]/(fine_e[1]+1))); return; }
     if (sscanf(l,"TXLONG %d",&part)==1) { clean_long=part!=0; prep_chirps(); ELRS_REPLY("TXOK long=%d\n",clean_long); return; }
     if (sscanf(l,"TXMIRROR %d",&part)==1) { elrs_mirror=part; ELRS_REPLY("TXOK mirror=%d\n",(int)elrs_mirror); return; }       // test: with the wrong value nothing may be received
     if (!strcmp(l,"TXPRB?")) { ELRS_REPLY("TXS probe on=%d started=%u passed=%u next=%u givenup=%u placed=%u pattern=%u\n",(int)probe,probe_stat[0],probe_stat[1],probe_stat[2],probe_stat[3],places_fixed,pattern_drops); return; }     // trial of a new lock

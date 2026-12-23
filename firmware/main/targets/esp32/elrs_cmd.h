@@ -456,17 +456,20 @@ static unsigned probe_stat[4];       // locks started, passed, next place, given
 #define FINE_MEM ((int16_t *)0x3fcb8c00u)      // 2 KB between the spectra and the chirp table of the replies
 #define FINE_COS (FINE_MEM + 768)
 #define FINE_SETS 2
+#define FINE_FAST
+#define FINE_CLEAR_Q 5.f                        // quick look: strongest tone over the average, in power
 #include "elrs_fine.h"
 // 250 and 500 Hz: the finer decoder comes first once it knows the frequency offset; the older one teaches it and is the second chance.
 extern int16_t *dsps_fft_w_table_sc16;
 static void fine_mul(const int16_t *q, const int16_t *r, int16_t *b, int n4, int sh) { slow_mul(q, r, b, n4, sh, false); }
 static void fine_fft(int16_t *x, int n) { s3_fft2r_sc16_rnd(x, n, dsps_fft_w_table_sc16); }
-static const fine_mem_t fine_mem = {FINE_MEM, FINE_MEM + 256, (int32_t *)(void *)(FINE_MEM + 512), (const uint16_t *)(FINE_MEM + 640), fine_fft, fine_mul};
-static fine_track_t fine_track; static int fine_on = 1, fine_sf, fine_bad; static unsigned fine_ok, fine_miss, fine_look[3], fine_listed, fine_moves; static float fine_e[3]; static int64_t fine_full_time; static int fine_list = 1, fine_wide = 3;
+static const fine_mem_t fine_mem = {FINE_MEM, FINE_MEM + 256, (int32_t *)(void *)(FINE_MEM + 512), (const uint16_t *)(FINE_MEM + 640), fine_fft, fine_mul, NULL};
+static fine_track_t fine_track; static int fine_on = 1, fine_sf, fine_bad; static unsigned fine_ok, fine_miss, fine_look[3], fine_listed, fine_moves, fine_noise, fine_rounds; static int fine_us, fine_left, fine_left_min = 1 << 20; static float fine_e[3]; static int64_t fine_full_time; static int fine_list = 1, fine_wide = 3;
 static void fine_setup(int sf) {
     if (fine_sf == sf) return;
     const int M = 1 << sf, N = 2 * M; uint16_t *const rv = (uint16_t *)(FINE_MEM + 640);
     for (int k = 0; k < M; k++) { rv[2*k] = (uint16_t)(2 * (slow_rev((uint32_t)k) >> (31 - sf))); rv[2*k+1] = (uint16_t)(2 * (slow_rev((uint32_t)(N - M + k)) >> (31 - sf))); }
+    for (int k = 0; k < 64; k++) (FINE_MEM + 512)[k] = (int16_t)k;       // position numbers for fine_scan, then room for 64 powers
     fine_cos_ok = false; fine_sf = sf; fine_track = (fine_track_t){0}; fine_bad = 0;
 }
 #endif
@@ -632,24 +635,35 @@ static void dual_worker(void *arg) {
                 clean_time(8, (int)(esp_timer_get_time()-tb));
                 soft_store = j.whole ? (int32_t *)WHOLE_SPEC : rp->sf == 5 && chwork && lossy16 > 640 ? (int32_t *)chwork : NULL; soft_n = 0;     // 500 Hz: only while packets are being lost, it takes time
                 const int tfix = R250_TFIX - (clean_exact ? (int)(j.late*SPS) : 0);
+                // the next recording needs this core about then: one that cannot finish is not started
+                const int64_t late_by = j.t0 + rp->us + (j.whole ? 1000 : (int)j.ncap / 16);
                 bool fine = false, skip_old = false, fine_tried = false, fine_plain = false, fine_look0 = false; fine_out_t fo;
                 if (j.split && fine_on && combo.active) {
                     fine_setup(rp->sf);
                     // It always gives some bytes and only the CRC tells. So only while ordinary packets keep arriving: noise must not become control data after a lost link.
                     if (fine_track.n >= 40 && tb - clean_plain_time < 100000) {
-                        const int keep = fine_flags; fine_tried = true;
+                        const int keep = fine_flags; fine_tried = true; float turn0 = 0, time0 = -1e9f;
+                        fine_mem_t fm = fine_mem; fm.sp = j.whole ? (int16_t *)WHOLE_SPEC : rp->sf == 5 ? (int16_t *)chwork : NULL;       // the older decoder keeps its spectra there later
                         for (int look = 0; look < 3 && !fine; look++) {          // quick; quick in a wide window (the transmitter is up to 40 us late now and then); everything
                             if (look == 1 && combo.rx.denom && !(j.n_slot & (combo.rx.denom - 1))) break;       // the transmitter listens in this slot
                             const bool lost = look == 1 && tfix < -(2 << rp->sf);          // recorded too late for the reference chirps: predicted time, then later ones
-                            fine_flags = look == 2 ? keep : keep | (lost ? 160 : 32);
-                            fine_decode(&fine_mem, qch, nyc, rp->sf, rp->cr, 8, lost ? tfix + (int)lrintf(fine_track.dt) : tfix, (look == 1 || look >= fine_wide) ? (rp->sf == 5 ? 44 : 72) : R250_WIN_NARROW + 2, fine_track.cfo, &fo);
-                            uint8_t first[8];
+                            if (look == 2) { fine_turn = turn0; fine_time = time0; }       // from the look with the same window
+                            fine_flags = look == 2 ? (fine_wide > 2 ? keep | 256 : keep) : keep | (lost ? 160 : 32);
+                            fine_decode(&fm, qch, nyc, rp->sf, rp->cr, 8, lost ? tfix + (int)lrintf(fine_track.dt) : tfix, (look == 1 || look >= fine_wide) ? (rp->sf == 5 ? 44 : 72) : R250_WIN_NARROW + 2, fine_track.cfo, &fo);
+                            if (!look) { turn0 = fine_turn; time0 = fine_time; }
+                            uint8_t first[8]; const bool all = look == 2;
+                            if (all) { fine_left = (int)(late_by - esp_timer_get_time()); if (fine_left < fine_left_min) fine_left_min = fine_left; }
+                            if (all && fm.sp && fo.nsym) { const int ini = elrs_ota4_solve_init(fo.p); 
+                                if (ini != (int)expect && !((fo.p[0] & 3) == 2 && ini == (int)dual.base) && esp_timer_get_time() + (rp->sf == 5 ? 900 : 1750) < late_by) { fine_strengths(&fm, rp->sf, &fo); const int64_t a0 = esp_timer_get_time(); fine_again(&fm, rp->sf, rp->cr, 8, 3, &fo); fine_us = (int)(esp_timer_get_time() - a0); fine_rounds++; } }
                             for (int m = 0; m < (lost ? 16 : look == 2 && fine_list ? 8 : 1) && !fine; m++) {
                                 const int shift = m < 13 ? -m : m - 12;
                                 if (m && lost) fine_words(&fo, rp->sf, 8, shift);
                                 else if (m) { if (m == 1) memcpy(first, fo.p, 8); else memcpy(fo.p, first, 8); uint8_t t[8]; fine_try(&fo, 16, m, t); memcpy(fo.p, t, 8); }
                                 const int ini = elrs_ota4_solve_init(fo.p);
                                 fine = ini == (int)expect || ((fo.p[0] & 3) == 2 && ini >= 0 && (clean_sync14 ? ini == (int)dual.base : (unsigned)(ini >> 8) == dual.crc_hi));
+                                // Fits by chance, but is it a signal at all?
+                                if (fine && all && fm.sp) fine_strengths(&fm, rp->sf, &fo);
+                                if (fine && !(all ? !fm.sp || fine_clear(&fm, rp->sf, rp->cr, 8, fo.nsym, fo.p) > 2.4f : fo.clear > FINE_CLEAR_Q)) { fine = false; fine_noise++; }
                                 if (fine) { fine_look[look]++; if (!lost && look < 2) { clean_plain_time = tb; fine_plain = true; }
                                     // a full decode counts as ordinary when it is the second within 100 ms: by chance about one in a million
                                     if (look == 2 && !m) { if (tb - fine_full_time < 100000) clean_plain_time = tb; fine_full_time = tb; } fine_look0 = look == 0; if (look == 2 && m) fine_listed++; if (lost) fo.t -= 2 * shift; else if (!look) fine_track.dt += (fo.t - tfix - fine_track.dt) / 32; }
@@ -667,7 +681,7 @@ static void dual_worker(void *arg) {
                             }
                         }
                         fine_flags = keep;
-                        if (fine) { fine_ok++; fine_bad = 0; if (fine_plain) { fine_track.cfo -= fo.slip / (fine_track.n < 100 ? 16 : 32); if (fine_track.n < 100) fine_track.n++; } } else { fine_miss++; skip_old = fine_miss & (rp->sf == 5 ? 7 : 3); }          // the old one as well would cost the next packet
+                        if (fine) { fine_ok++; fine_bad = 0; if (fine_plain) { fine_track.cfo -= fo.slip / (fine_track.n < 100 ? 16 : 32); if (fine_track.n < 100) fine_track.n++; } } else { fine_miss++; skip_old = (fine_miss & 7) || esp_timer_get_time() + 1000 > late_by; }          // the old one as well would cost the next packet
                     }
                 }
                 int nd = fine ? 1 : skip_old ? 0 : j.split ? elrs_lora_decode_timed_q16(qch, nyc, j.off, &cfg, tfix, R250_WIN_NARROW, d)
@@ -711,10 +725,10 @@ static void dual_worker(void *arg) {
                         }
                         if (!got && !soft_store && elrs_lora_weak_fix(&cfg, expect, &f)) { d[0] = f; got = true; clean_fixed++; }
                     }
-                    if (got || pass || (j.whole && tb - clean_plain_time < 20000)) break;
+                    if (got || pass || (j.whole && tb - clean_plain_time < 20000) || (fine_tried && esp_timer_get_time() + 1700 > late_by)) break;
 #if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
 #ifdef ELRS_Q16CH_ADDR
-                    nd = j.split ? elrs_lora_decode_timed_q16(qch, nyc, j.off, &cfg, tfix, 72, d)
+                    nd = j.split ? elrs_lora_decode_timed_q16(qch, nyc, j.off, &cfg, tfix, rp->wide, d)       // SF5: 36, more than half a symbol finds the wrong one
 #else
                     nd = j.split ? elrs_lora_decode_timed_ch(chwork, nyc, j.off, &cfg, R250_TFIX, rp->wide, d)
 #endif

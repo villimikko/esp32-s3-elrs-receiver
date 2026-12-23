@@ -340,11 +340,13 @@ SPEC_BSS static int16_t fft_buf[2 * RING_SPEC_NFFT_MAX] __attribute__((aligned(1
 /* Indexed by FFT output slot (bit-reversed order); emit maps slot -> bin.
  * mean: float power sum; max-hold: uint32 power per FFT slot (same storage). */
 #if CONFIG_IDF_TARGET_ESP32S3
-static float accum_buf[2][RING_SPEC_NFFT_MAX]; /* double buffer: core 1 encodes one while filling the other */
+static float (*accum_buf)[RING_SPEC_NFFT_MAX]; /* double buffer: core 1 encodes one while filling the other. 16 KB, taken when the spectrum is first used: the ELRS decoder needs the fast memory */
+#define ACCUM_BYTES (2 * RING_SPEC_NFFT_MAX * sizeof(float))
 #else
 static float accum_buf[1][RING_SPEC_NFFT_MAX];
+#define ACCUM_BYTES sizeof(accum_buf)
 #endif
-static float *accum = accum_buf[0];
+static float *accum;
 SPEC_BSS static uint16_t bin_of[RING_SPEC_NFFT_MAX]; /* FFT output slot -> natural-order bin */
 static uint8_t frame_out[sizeof(spec_header_t) + RING_SPEC_NFFT_MAX + 4];
 static unsigned spec_n, spec_log2; /* FFT size of the current run */
@@ -1603,13 +1605,18 @@ RING_HOT void ring_capture_run(const ring_config_t *cfg, ring_result_t *r) {
         cfg = &automatic;
         st.cfg = cfg;
     }
+#if CONFIG_IDF_TARGET_ESP32S3
+    if (spec && !accum_buf && !(accum_buf = heap_caps_malloc(ACCUM_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT))) {
+        fail(r, RING_FAIL_ARG, 0);
+        return;
+    }
+#endif
     if (spec) spec_setup(cfg->nfft);
     dc = (spectrum_dc_t){0};
 #if !CONFIG_IDF_TARGET_ESP32S3
     spectrum_stats_init(&scalar_stats);
 #endif
-    memset(accum_buf, 0, sizeof(accum_buf));
-    accum = accum_buf[0];
+    if (accum_buf) { memset(accum_buf, 0, ACCUM_BYTES); accum = accum_buf[0]; }
 #if CONFIG_IDF_TARGET_ESP32S3
     c1enc.pending = 0;
 #endif
@@ -1667,7 +1674,7 @@ RING_HOT void ring_capture_run(const ring_config_t *cfg, ring_result_t *r) {
         spec_accumulate(false, 0, CHUNK < spec_n ? CHUNK : spec_n);
         uint32_t elapsed = esp_cpu_get_cycle_count() - start;
         if (elapsed > longest) longest = elapsed;
-        memset(accum_buf, 0, sizeof(accum_buf));
+        memset(accum_buf, 0, ACCUM_BYTES);
         accum = accum_buf[0];
         c1enc.pending = 0;
         /* Seed the slice budget with the longest processing stage of this size, so the

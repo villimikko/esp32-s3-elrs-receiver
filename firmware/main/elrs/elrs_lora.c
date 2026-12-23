@@ -17,6 +17,12 @@
 #define M_PI 3.14159265358979323846
 #endif
 
+#if defined(ESP_PLATFORM) && defined(ELRS_STAGE1_SIMD_ADDR)
+#include "esp_attr.h"
+#define ELRS_SLOWMEM RTC_DATA_ATTR      // S3: fast memory is full; only the search for a link uses these
+#else
+#define ELRS_SLOWMEM
+#endif
 typedef struct { float r, i; } cf;
 bool elrs_mirror;
 void elrs_mirror16(int16_t *iq, int n) { for (int k = 1; k < 2 * n; k += 2) iq[k] = (int16_t)(iq[k] == -32768 ? 32767 : -iq[k]); }
@@ -58,7 +64,7 @@ static void mem_init(void) {
 #endif
 #endif
 }
-static float grid_pu[ELRS_MAX_CH_SAMP / 8 + 8], grid_pd[ELRS_MAX_CH_SAMP / 8 + 8];
+static ELRS_SLOWMEM float grid_pu[ELRS_MAX_CH_SAMP / 8 + 8], grid_pd[ELRS_MAX_CH_SAMP / 8 + 8];
 static int ref_sf = -1;
 
 // 1024-entry sine table, phase as uint32 turns (2^32 = 2*pi)

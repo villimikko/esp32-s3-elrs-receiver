@@ -100,8 +100,8 @@ static unsigned clean_soft_tries, clean_softs;                     // packets re
 static int clean_noise, clean_burst_us, clean_down, clean_low = 1 << 20;      // down: make the samples weaker first, in bits; low: quietest recording (a slot without a packet)
 static uint32_t clean_sig;      // clean_sig: mean |I|+|Q| before the noise
 #include "esp_attr.h"
-#define CLEAN_NT 2048
-static RTC_NOINIT_ATTR int16_t clean_nmem[CLEAN_NT]; static int16_t *clean_ntab;       // slow memory of the sleep unit: nothing else needs it
+#define CLEAN_NT 1024
+static int16_t *clean_nmem, *clean_ntab;       // a buffer of the slow rates: noise is for 250 and 500 Hz only. In slow memory it took up to 1.3 ms a packet
 static uint32_t clean_rnd=0x12345678u;
 static inline uint32_t clean_rand(void) { uint32_t r=clean_rnd; r^=r<<13; r^=r>>17; r^=r<<5; return clean_rnd=r; }
 // The noise goes in after the channel filter, so it must look filtered too: white noise there would also have a part outside the channel, which
@@ -125,14 +125,14 @@ static void clean_disturb(int16_t *x, int n) {
     clean_sig+=((int)(s*16/n)-(int)clean_sig)/16;              // mean |I|, (2n/32 values) * 16 / n
     if (clean_down) for (int i=0; i<2*n; i++) x[i]=(int16_t)(x[i]>>clean_down);
     if (!clean_ntab || (!clean_noise && !clean_burst_us)) return;
+    if (rp->slow) return;
     int b0=0, b1=n;
     if (clean_burst_us) { const int len=clean_burst_us*13/8; b0=(int)(clean_rand()%(3008+len))-len; b1=b0+len; if (b0<0) b0=0; if (b1>n) b1=n; }   // same odds for both methods
     unsigned from=0;
     for (int i=b0&~7, k=0; i<b1; i+=64, k++) {                 // half the table in one piece, then a new random place
-        if (!(k&7)) from=clean_rand()%(CLEAN_NT/2)&~1u;
+        if (!(k&3)) from=clean_rand()%(CLEAN_NT/2/8)*8;
         const int m=n-i<64 ? n-i : 64;
-        int16_t part[128] __attribute__((aligned(16))); memcpy(part,clean_ntab+from+128*(k&7),2*2*m);
-        dsps_add_s16_aes3(x+2*i,part,x+2*i,2*m,1,1,1,0);
+        dsps_add_s16_aes3(x+2*i,clean_ntab+from+128*(k&3),x+2*i,2*m,1,1,1,0);
     }
 }
 static int64_t clean_launch;   // esp_timer time of the last reply
