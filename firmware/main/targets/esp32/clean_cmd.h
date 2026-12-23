@@ -19,6 +19,7 @@ static bool model_store(uint8_t m) {
     const bool ok = nvs_set_u8(h, "model", m) == ESP_OK && nvs_commit(h) == ESP_OK; nvs_close(h); elrs_model = m; return ok;
 }
 static float clock_diff;
+#include "outputs.h"
 #include "hal/temperature_sensor_ll.h"
 extern int16_t phy_get_tsens_value(void);
 static int chip_temp(void) {                 // inside the chip, in C, with the factory correction
@@ -32,6 +33,7 @@ static __attribute__((noinline)) void clean_poll(void) {
     int r=burst_serial_poll_line(l,sizeof l);
     if (r!=1) return;
     if (!strncmp(l,"BIND",4) && elrs_setup_command(l)) return;   /* BIND <phrase> | BIND? | BIND - while the link runs */
+    if (!strncmp(l,"TXOUT",5) && out_command(l)) return;
     clean_tune_t t=tune;
     t.gsel=0;
     if (!strcmp(l,"TXOFF")) { tune.on=0; ELRS_REPLY("TXOK off\n"); return; }
