@@ -25,6 +25,13 @@ static void link_poll(void) {
     if (!strcmp(l, "TXOFF")) { ctx.on = false; ELRS_REPLY("TXOK off\n"); return; }
     if (sscanf(l, "TXO %d", &v) == 1 && v >= -1500 && v <= 1500) { ctx.shift = v; ELRS_REPLY("TXOK shift %d\n", v); return; }
     if (sscanf(l, "TXFIX %d", &v) == 1) { ctx.fix = v != 0; ELRS_REPLY("TXOK fix %d\n", v); return; }
+    if (sscanf(l, "TXWEAK %d", &v) == 1) { weak_on = v; ELRS_REPLY("TXOK weak %d\n", v); return; }      // see weak_on
+    if (sscanf(l, "TXNOISE %d %d", &v, &weak_burst) == 2) { weak_noise = v; ELRS_REPLY("TXOK noise\n"); return; }      // see weak_test.h
+    if (!strcmp(l, "TXWEAK?")) {     // packets by each part of the weak-signal decoder, then cleared
+        ELRS_REPLY("TXS weak quick=%u wide=%u cleared=%u,%u corrected=%u swapped=%u search=%u offset=%d n=%d\n", weak_count[0], weak_count[1], weak_count[2], weak_count[3],
+            weak_count[4], weak_count[5], weak_count[6], (int)(1000 * weak_track.cfo), weak_track.n);
+        memset(weak_count, 0, sizeof weak_count); return;
+    }
     if (!strcmp(l, "TXN?")) {
         ELRS_REPLY("TXS t=%lld on=%d valid=%u misses=%u resets=%u sync=%u reject=%u cand=%u tries=%u err=%u data=%u acks=%u rssi=%d snrq=%d lat=%d ratio=%d uplink=%u model=%d/%d rate=%d\n",
             (long long)esp_timer_get_time(), ctx.on, dual.valid, dual.misses, dual.dbg_reset, combo.rx.match_count, combo.rx.rejected_sync, combo.candidates,
@@ -34,10 +41,10 @@ static void link_poll(void) {
             ctx.shift, __builtin_popcountll(combo.rx.valid), ctx.fixed, ctx.fix_tries, ctx.status[0], ctx.status[1], ctx.status[4], ctx.status[5], ctx.status[8], ctx.status[11]);
         return;
     }
-    if (!strcmp(l, "TXP?")) {      // average us per packet since the last TXP?
+    if (!strcmp(l, "TXP?")) {      // average us per packet since the last TXP?; most: the longest decoding
         const unsigned a = profn[0] ? profn[0] : 1, c = profn[1] ? profn[1] : 1;
-        ELRS_REPLY("TXP capture=%u wait_buffer=%u stage1=%u | core1 stage23=%u all=%u n=%u,%u\n", (unsigned)(prof[0] / a), (unsigned)(prof[1] / a), (unsigned)(prof[2] / a),
-            (unsigned)(prof[3] / c), (unsigned)(prof[4] / c), a, c);
+        ELRS_REPLY("TXP capture=%u wait_buffer=%u stage1=%u | core1 all=%u most=%u n=%u,%u\n", (unsigned)(prof[0] / a), (unsigned)(prof[1] / a), (unsigned)(prof[2] / a),
+            (unsigned)(prof[4] / c), prof_max, a, c); prof_max = 0;
         memset(prof, 0, sizeof prof); memset(profn, 0, sizeof profn); return;
     }
     if (!strcmp(l, "TXF?")) {      // fast filter against the plain one on pseudo-random samples

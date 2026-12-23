@@ -484,6 +484,9 @@ static inline bool elrs_uart_pending(void) { size_t n = 0; uart_get_buffered_dat
 static uint64_t prof[5]; static unsigned profn[2];
 #include "fir_ddc.h"
 #include "combo.h"
+#include "elrs_weak.h"
+#include "weak_test.h"
+static unsigned prof_max;
 #include "link_cmd.h"
 static void dual_worker(void *arg) {
     (void)arg;
@@ -515,7 +518,11 @@ static void dual_worker(void *arg) {
             }
             obs_off = j.off;
         } else if (dual.r250) {
-            if (j.locked) {
+            if (j.locked && j.split && combo.active && !(weak_on & 4)) {
+                int64_t t0 = esp_timer_get_time(); weak_disturb(chbuf[j.buf], j.ny); tb += esp_timer_get_time() - t0; profn[1]++;
+                got = weak_decode(chbuf[j.buf], j.ny, &cfg, R250_TFIX, R250_WIN_NARROW, rp->wide, expect, (uint16_t)dual.base, tb, d) != 0;
+                obs_off = j.off;
+            } else if (j.locked) {
                 /* narrow window first (the PLL predicts to ~6 us), full window only if that fails */
 #if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
                 const int nyc = j.ny; if (j.split) profn[1]++;
@@ -678,7 +685,7 @@ static void dual_worker(void *arg) {
             }
             portEXIT_CRITICAL(&dual.mux);
         }
-        dual.busy_us += esp_timer_get_time() - tb; prof[4] += esp_timer_get_time() - tb;
+        dual.busy_us += esp_timer_get_time() - tb; if (j.split) { const unsigned us = (unsigned)(esp_timer_get_time() - tb); prof[4] += us; if (us > prof_max) prof_max = us; }
 #if CONFIG_FREERTOS_NUMBER_OF_CORES < 2
         if ((dual.done_jobs & 7) == 7) vTaskDelay(1);   /* let IDLE feed the task watchdog */
 #endif
