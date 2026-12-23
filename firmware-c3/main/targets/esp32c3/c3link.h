@@ -134,8 +134,11 @@ static void c3_chirps(int ch, int count) {
     }
     elrs_replyf("OK CHIRPS ch=%d n=%d up=%d (bin %d) down=%d (bin %d) best=%d/256 level=%d\n", ch, count, up, bu, dn, bd, best, (int)(pw / count / 125));
 }
+#include "c3find.h"
+#include "c3scan.h"
 static bool c3_link_command(const char *l) {
     if (c3_reply_command(l)) return true;
+    if (c3_scan_command(l)) return true;
     unsigned a, b, c, d; int sec, rate, step = 0, rep = 1;
     if (sscanf(l, "UID8 %2x%2x%2x%2x", &a, &b, &c, &d) == 4) { const uint8_t u[6] = {0, 0, a, b, c, d}; c3_uid(u); reply("OK UID8\n"); return true; }
     int ch, cnt; if (sscanf(l, "CHIRPS %d %d", &ch, &cnt) == 2 && cnt > 0 && cnt <= 2000) {
