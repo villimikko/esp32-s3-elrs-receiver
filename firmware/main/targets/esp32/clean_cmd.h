@@ -75,8 +75,8 @@ static __attribute__((noinline)) void clean_poll(void) {
         return;
     }
     int part2;
-    if (sscanf(l,"TXNOISE %d %d",&part,&part2)==2) { clean_noise=part; clean_burst_us=part2; clean_noise_table(part2 ? 20000 : part);
-        ELRS_REPLY("TXOK noise signal=%u table=%d\n",(unsigned)clean_sig,clean_ntab!=NULL); return; }
+    if (sscanf(l,"TXNOISE %d %d %d",&part,&part2,&clean_down)>=2) { clean_noise=part; clean_burst_us=part2; clean_noise_table(part2 ? 20000 : part);
+        ELRS_REPLY("TXOK noise signal=%u quiet=%d table=%d\n",(unsigned)clean_sig,clean_low,clean_ntab!=NULL); clean_low=1<<20; return; }
     if (sscanf(l,"TXWHOLE %d",&part)==1) { clean_whole=part!=0; ELRS_REPLY("TXOK whole\n"); return; }
     if (!strcmp(l,"TXB?")) {
         ELRS_REPLY("TXS whole=%d ok=%u fails=%u,%u,%u,%u,%u,%u,%u w0=%d end=%d stop=%d halfdone=%d waited=%d all=%d soft=%u/%u\n",clean_whole,whole_st.ok,

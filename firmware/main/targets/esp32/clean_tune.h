@@ -93,12 +93,15 @@ static inline void clean_time(int k, int us) { clean_sum[k]+=us>0 ? us : 0; clea
 static int clean_whole=1; static volatile int clean_last_whole;    // record whole packets; was the last queued job a whole one?
 static unsigned clean_soft_tries, clean_softs;                     // packets rescued by the error correction
 // Test only: add noise (rms per I and Q, in channel samples) and/or a burst of clean_burst_us at a random place, before decoding.
-static int clean_noise, clean_burst_us; static uint32_t clean_sig;      // clean_sig: mean |I|+|Q| before the noise
-#define CLEAN_NT 1024
-static int16_t *clean_ntab; static uint32_t clean_rnd=0x12345678u;
+static int clean_noise, clean_burst_us, clean_down, clean_low = 1 << 20;      // down: make the samples weaker first, in bits; low: quietest recording (a slot without a packet)
+static uint32_t clean_sig;      // clean_sig: mean |I|+|Q| before the noise
+#include "esp_attr.h"
+#define CLEAN_NT 2048
+static RTC_NOINIT_ATTR int16_t clean_nmem[CLEAN_NT]; static int16_t *clean_ntab;       // slow memory of the sleep unit: nothing else needs it
+static uint32_t clean_rnd=0x12345678u;
 static inline uint32_t clean_rand(void) { uint32_t r=clean_rnd; r^=r<<13; r^=r>>17; r^=r<<5; return clean_rnd=r; }
 static void clean_noise_table(int rms) {       // sum of four uniform bytes has rms 147.8
-    if (!clean_ntab) clean_ntab=heap_caps_aligned_alloc(16,CLEAN_NT*2,MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
+    clean_ntab=clean_nmem;
     for (int i=0; clean_ntab && i<CLEAN_NT; i++) {
         const uint32_t u=clean_rand(); int v=((int)((u&255)+(u>>8&255)+(u>>16&255)+(u>>24))-510)*rms/148;
         clean_ntab[i]=v>32767 ? 32767 : v<-32768 ? -32768 : v;
@@ -107,13 +110,16 @@ static void clean_noise_table(int rms) {       // sum of four uniform bytes has 
 int dsps_add_s16_aes3(const int16_t *,const int16_t *,int16_t *,int,int,int,int,int);
 static void clean_disturb(int16_t *x, int n) {
     uint32_t s=0; for (int i=0; i<2*n; i+=32) s+=abs(x[i]);
+    if ((int)(s*16/n) < clean_low) clean_low=(int)(s*16/n);
     clean_sig+=((int)(s*16/n)-(int)clean_sig)/16;              // mean |I|, (2n/32 values) * 16 / n
+    if (clean_down) for (int i=0; i<2*n; i++) x[i]=(int16_t)(x[i]>>clean_down);
     if (!clean_ntab || (!clean_noise && !clean_burst_us)) return;
     int b0=0, b1=n;
     if (clean_burst_us) { const int len=clean_burst_us*13/8; b0=(int)(clean_rand()%(3008+len))-len; b1=b0+len; if (b0<0) b0=0; if (b1>n) b1=n; }   // same odds for both methods
     for (int i=b0&~7; i<b1; i+=64) {                           // 64 samples at a time from a random place in the table
         const int m=n-i<64 ? n-i : 64;
-        dsps_add_s16_aes3(x+2*i,clean_ntab+(clean_rand()%(CLEAN_NT-128)&~7u),x+2*i,2*m,1,1,1,0);
+        int16_t part[128] __attribute__((aligned(16))); memcpy(part,clean_ntab+(clean_rand()%(CLEAN_NT-128)&~1u),2*2*m);
+        dsps_add_s16_aes3(x+2*i,part,x+2*i,2*m,1,1,1,0);
     }
 }
 static int64_t clean_launch;   // esp_timer time of the last reply
