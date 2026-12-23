@@ -22,6 +22,20 @@ its source. The chips have separate folders; a version says which of them it cha
 
 500 Hz replies from the ESP32-C3 were on the air for the first time.
 
+**Classic ESP32: weaker signals and Wi-Fi bursts**
+
+| Signal-to-noise ratio for 50 % / 90 % of the packets, made-up signals on a PC | before | now |
+|---|---:|---:|
+| 250 Hz | -6.2 / -4.2 dB | -8.9 / -7.2 dB |
+| 500 Hz | -3.4 / -1.3 dB | -5.3 / -3.3 dB |
+
+- On the board, with a strong transmitter and noise added to the recordings (250 Hz, 246 sent): at -4.5 dB 129 → 234 packets/s, at -6.5 dB 24 → 179. With a
+  Wi-Fi-like burst of 0.15 ms in every second packet 95 → 229. Strong signals as before, and decoding takes 0.8 instead of 3.1 ms per packet. No range test yet.
+- How: the packet's time comes from its fixed chirp, both parts of a chirp are added in phase, short bursts are cleared, and errors are corrected. While packets are
+  being lost at 250 Hz a packet is recorded in two parts, which adds most of its error correction; such a packet is known about 2 ms later.
+- The receiver retunes to the transmitter's crystal. The module used here was about 140 kHz off.
+- `TXWEAK 4` brings the old decoder back, `TXTWO 0` the single recording. 500 Hz was tested on a PC only.
+
 **Cooler (ESP32-S3)**
 - At 250 Hz the sensor inside the chip settled at 49 °C instead of 56 °C (same board, same place, 8 minutes per setting, same number of packets). The receiver is
   off between recordings, only half of each packet is recorded while the signal is strong, and Wi-Fi packets are no longer handled. At 500 Hz about 1 °C, short test only.

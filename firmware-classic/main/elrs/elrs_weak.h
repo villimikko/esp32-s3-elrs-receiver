@@ -10,7 +10,7 @@
 #include "elrs_lora.h"
 #ifdef ESP_PLATFORM
 #include "esp_attr.h"
-#define WEAK_HOT IRAM_ATTR __attribute__((noinline))
+#define WEAK_HOT __attribute__((noinline))      // from flash on purpose: core 1 runs little else, so it stays in the cache. In fast memory it slowed the filter on core 0 by half
 #define WEAK_DATA DRAM_ATTR
 #else
 #define WEAK_HOT
@@ -28,16 +28,9 @@ static float weak_ref[2 * 128], weak_buf[2 * 128], weak_cos[256], weak_turn[6 * 
 static int16_t weak_met[WEAK_SYMS][64];                      // log-likelihood of every value of every symbol, 1/16
 typedef struct { float *iq; int ny, ny2; float gap; } weak_rec_t;      // samples (pairs) at 1.625 MS/s; ny2 more after them that begin at time `gap`, 0: one part
 typedef struct { float t, slip, power, noise; int n; uint32_t have; uint8_t v[WEAK_SYMS], p[8]; } weak_out_t;      // have: a bit for every symbol in the recording
-enum { WEAK_ROUNDS = 2, WEAK_MOVE = 16, WEAK_SURE = 48, WEAK_ALTS = 10, WEAK_COST = 88 };
-#ifndef WEAK_WIDE
-#define WEAK_WIDE wide / 2
-#endif
-#ifndef WEAK_FAR
-#define WEAK_FAR 1.5f
-#endif
-#ifndef WEAK_LIMIT
-#define WEAK_LIMIT 60
-#endif
+enum { WEAK_ROUNDS = 2, WEAK_MOVE = 16, WEAK_SURE = 48, WEAK_ALTS = 10, WEAK_COST = 88, WEAK_LIMIT = 60 };
+// rounds of error correction; how far a stick moves between two packets, and how sure that is (1/16 of a natural logarithm, like the next two); half-bytes
+// that may be swapped; how unlikely a message with swaps may be, and that together with the number of messages tried
 static void weak_reset(void) { memset(&weak_track, 0, sizeof weak_track); weak_plain = weak_full = -1000000; }
 static void weak_setup(int sf) {
     if (weak_sf == sf) return;
@@ -118,8 +111,8 @@ static WEAK_HOT void weak_data(const weak_rec_t *y, int sf, int ns, float T, boo
             x = weak_buf + 4 * at; px += x[0] * x[2] + x[1] * x[3]; py += x[1] * x[2] - x[0] * x[3];
             o->v[j] = weak_rev[at]; n++; have |= 1u << j; const float rest = (sum - top) / (float)(M - 1); all += rest; tops += top;
             if (mix) {                                       // ln I0(x) is about sqrt(4 + x*x) - 2; a symbol with a burst of interference counts by its own noise
-                const float no = rest > 1.5f * usual ? rest : usual, c = 4 * (amp / no) / no;      // no * no can be too large for a float
-                for (int r = 0; r < M; r++) { const float l = weak_sqrt(4 + c * pw[r]) - 2; weak_met[j][weak_gray[weak_rev[r]]] = (int16_t)(l > 500 ? 8000 : (int)(16 * l)); }
+                const float no = (rest > 1.5f * usual ? rest : usual) + .01f * amp, c = 4 * (amp / no) / no;      // no * no can be too large for a float
+                for (int r = 0; r < M; r++) { const float l = weak_sqrt(4 + c * pw[r]) - 2; weak_met[j][weak_gray[weak_rev[r]]] = (int16_t)(l > 250 ? 4000 : (int)(16 * l)); }
             }
         }
         const float a = 6.2831853f * late, c = cosf(a), s = sinf(a); cx += px * c + py * s; cy += py * c - px * s;      // the phase without what the start of this part's samples adds
@@ -159,7 +152,7 @@ static WEAK_HOT int weak_soft(int sf, int cr, uint32_t have, uint16_t expect, co
         for (int k = 0; k < 16; k++) { int *a = code[k];
             for (int c = 0; c < 16; c++) { a[c] = 0; for (int i = 0; i < cr; i++) if (weak_cw[c] >> i & 1) a[c] += in[16 * i + k] + (i < 4 ? known[16 * i + k] : 0); }
             if (round < WEAK_ROUNDS) for (int i = 0; i < cr; i++) { int m0 = -100000, m1 = m0; for (int c = 0; c < 16; c++) if (weak_cw[c] >> i & 1) m1 = weak_max(m1, a[c]); else m0 = weak_max(m0, a[c]);
-                prior[16 * i + k] = (int16_t)((m1 - m0 - in[16 * i + k]) * 3 >> 2); } }
+                const int e = (m1 - m0 - in[16 * i + k]) * 3 >> 2; prior[16 * i + k] = (int16_t)(e > 3000 ? 3000 : e < -3000 ? -3000 : e); } }
         if (round == WEAK_ROUNDS) break;
     }
     struct { int cost; uint16_t syn; uint8_t k, x; } alt[WEAK_ALTS + 1]; int na = 0; uint8_t nib[16]; uint16_t syn;
@@ -220,8 +213,8 @@ static WEAK_HOT int weak_decode(const weak_rec_t *rec, const elrs_lora_cfg_t *cf
     int looks = 0, first = 0;
     for (int clean = 0; ready && clean < 2 && !got; clean++) {
         if (clean && !(deep && weak_on & 2 && weak_blank(y, ny) + (rec->ny2 ? weak_blank(y + 2 * ny, rec->ny2) : 0))) break;
-        weak_tone(y, ny, t_fix, sf, narrow / 2, WEAK_WIDE, k, pw);
-        looks = fabsf(k[1] - k[0]) < .7f ? 1 : 2; first = pw[1] > WEAK_FAR * pw[0];      // the transmitter is late now and then; most packets are where they should be
+        weak_tone(y, ny, t_fix, sf, narrow / 2, wide / 2, k, pw);
+        looks = fabsf(k[1] - k[0]) < .7f ? 1 : 2; first = pw[1] > 1.5f * pw[0];      // the transmitter is late now and then; most packets are where they should be
         for (int l = 0; l < looks && !got; l++) { const int i = l ^ first; o[i].slip = 0; o[i].power = o[i].noise = 1;
             weak_data(rec, sf, rec->ny2 ? need + 5 : need, (float)t_fix - 2 * k[i], false, &o[i]);      // two parts: most of the message is in the gap
             if (rec->ny2 || o[i].n < need) continue;

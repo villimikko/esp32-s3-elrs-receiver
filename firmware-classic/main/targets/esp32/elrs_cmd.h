@@ -987,7 +987,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
         const bool two = split_mode && j.locked && combo.active && two_wanted(j.n_slot, t0); was_two = two; if (two) j.ncap = TWO_FIRST;
         if (!ELRS_ACQ(j.ncap, &el)) continue;
         prof[0] += esp_timer_get_time() - t0;
-        if (combo.active) { j.latency = combo_adc_time - t0; j.rssi = (int16_t)phy_get_rssi(); j.snr_q4 = j.rssi * 4 - (int16_t)phy_get_noise_floor(); if (j.snr_q4 > 127) j.snr_q4 = 127; }   // the report has 8 bits
+        if (combo.active && !two) { j.latency = combo_adc_time - t0; j.rssi = (int16_t)phy_get_rssi(); j.snr_q4 = j.rssi * 4 - (int16_t)phy_get_noise_floor(); if (j.snr_q4 > 127) j.snr_q4 = 127; }   // the report has 8 bits
 #if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
         if (split_mode) {
             if (j.locked) {
@@ -999,11 +999,12 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                 fir_prepare((uint32_t *)ELRS_SAMPLES, j.ncap);
                 j.ny = fir_run((const uint32_t *)ELRS_SAMPLES, j.ncap, chbuf[b], 1700);
                 if (two) {
-                    const uint32_t began = acq_cycle; int n = (int)(TWO_US - (esp_timer_get_time() - t0)) * 16; if (n > 16380) n = 16380;
+                    const uint32_t began = acq_cycle; const int64_t adc = combo_adc_time; int n = (int)(TWO_US - (esp_timer_get_time() - t0)) * 16; if (n > 16380) n = 16380;
                     if (n > 4000 && ELRS_ACQ((unsigned)n, &el)) {
                         j.gap = (float)(acq_cycle - began) * (13.f / 128 / 15);      // 240 MHz -> 16 MS/s -> 1.625 MS/s
                         fir_prepare((uint32_t *)ELRS_SAMPLES, n); j.ny2 = fir_run((const uint32_t *)ELRS_SAMPLES, n, (float *)chbuf[b] + 2 * j.ny, TWO_MAX - j.ny); two_count++;
                     }
+                    j.latency = adc - t0; j.rssi = (int16_t)phy_get_rssi(); j.snr_q4 = j.rssi * 4 - (int16_t)phy_get_noise_floor(); if (j.snr_q4 > 127) j.snr_q4 = 127;      // slow, not between the parts
                 }
                 w_acq += esp_timer_get_time() - t0; prof[2] += esp_timer_get_time() - pb;
                 caps++;

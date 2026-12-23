@@ -157,6 +157,11 @@ static bool spectrum_acquire(unsigned n, unsigned rate, const uint32_t **data, u
 }
 
 #include "ring_probe.h"
+// Starts the recording and notes the time to a few CPU cycles: two_parts.h needs the distance between two recordings to 0.1 us.
+static void IRAM_ATTR __attribute__((noinline)) acquire_go(void) {
+    static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED; const uint32_t ctrl = REG_READ(DUMP_CTRL);
+    portENTER_CRITICAL(&mux); REG_WRITE(DUMP_CTRL, ctrl | BIT(19)); acq_cycle = esp_cpu_get_cycle_count(); REG_WRITE(DUMP_CTRL, ctrl); portEXIT_CRITICAL(&mux);
+}
 static bool acquire_fast(unsigned n, unsigned *us) {
     prepare_rx();
     REG_WRITE(DUMP_CTRL, 0);
@@ -169,9 +174,7 @@ static bool acquire_fast(unsigned n, unsigned *us) {
     REG_WRITE(DUMP_BYTES, 0x03020100);
     REG_WRITE(DUMP_CTRL, n | BIT(16) | BIT(31));
     int64_t start = combo_adc_time = esp_timer_get_time();
-    acq_cycle = esp_cpu_get_cycle_count();
-    REG_SET_BIT(DUMP_CTRL, BIT(19));
-    REG_CLR_BIT(DUMP_CTRL, BIT(19));
+    acquire_go();
     while (!(REG_READ(DUMP_CTRL) & BIT(18)) && esp_timer_get_time() - start < 20000) {}
     uint32_t result = REG_READ(DUMP_CTRL), status = REG_READ(DUMP_STATUS);
     *us = esp_timer_get_time() - start;
