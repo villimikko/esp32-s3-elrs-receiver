@@ -12,6 +12,7 @@
 #include "esp_timer.h"
 #include "driver/gptimer.h"
 // Stops this core until shortly before time t (us): cooler than waiting in a loop. A timer interrupt wakes it.
+static int chip_rssi;               // the chip's own figure, for comparison (TXREST)
 static int nap_on = 1; static bool nap_rate; static int64_t nap_us;      // nap_rate: too fast a rate, decoding needs all the time (TXNAP 2: sleep all the same)
 static bool IRAM_ATTR nap_wake(gptimer_handle_t h, const gptimer_alarm_event_data_t *e, void *a) { return false; }
 static void core_nap(int64_t t) {
@@ -638,7 +639,8 @@ static void dual_worker(void *arg) {
                 if (j.split && !j.whole) { int fb = j.buf; xQueueSend(dual_free, &fb, 0); j.buf = -2; }
                 clean_ny = nyc;
                 if (j.split) clean_disturb(j.whole ? WHOLE_Q : (int16_t *)ELRS_Q16CH_ADDR, nyc);
-                if (j.split && combo.active) clean_blank(j.whole ? WHOLE_Q : (int16_t *)ELRS_Q16CH_ADDR, nyc);
+                if (j.split && combo.active) { chan_new = false; clean_blank(j.whole ? WHOLE_Q : (int16_t *)ELRS_Q16CH_ADDR, nyc);
+                    chip_rssi = j.rssi; if (chan_new) { j.rssi = (int16_t)(chan_db - CHAN_ZERO + 63 - (int)gain_code); j.snr_q4 = (chan_db - CHAN_NOISE) * 4; if (j.snr_q4 > 127) j.snr_q4 = 127; } }
                 clean_time(8, (int)(esp_timer_get_time()-tb));
                 soft_store = j.whole ? (int32_t *)WHOLE_SPEC : rp->sf == 5 && chwork && lossy16 > 640 ? (int32_t *)chwork : NULL; soft_n = 0;     // 500 Hz: only while packets are being lost, it takes time
                 const int tfix = R250_TFIX - (clean_exact ? (int)(j.late*SPS) : 0);
@@ -1142,7 +1144,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
     if (elrs_cap_pps) ELRS_REPLY("NOTE rate cap %u pps\n", elrs_cap_pps);
     for (unsigned k = 0; k < count; k++) {
         int b = 0;
-        int64_t tw0 = esp_timer_get_time(); bool before_reply = false, held = false;
+        int64_t tw0 = esp_timer_get_time(); bool before_reply = false, held = false, half = false;
         if (claimed) { claimed = false; hold.busy = false; }        // that recording did not happen
         if (combo.active && ELRS_SERIAL_PENDING()) { lost_why = LOST_SERIAL; clean_poll(); }
         if (bind_run) bind_poll();
@@ -1284,7 +1286,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             if (phase) elrs_wait_until(t_start - (int)clean_lat);
             const int64_t t0 = esp_timer_get_time(); const bool good = stream_capture();
             const int lat = (int)(combo_adc_time - t0); if (good && lat < 400) clean_lat += (lat - clean_lat) / 16;
-            c->late = phase ? (int)(combo_adc_time - t_start) : 0; c->t0 = combo_adc_time; c->rssi = (int16_t)phy_get_rssi(); c->snr_q4 = c->rssi * 4 - (int16_t)phy_get_noise_floor();
+            c->late = phase ? (int)(combo_adc_time - t_start) : 0; c->t0 = combo_adc_time; c->rssi = rssi_now(); c->snr_q4 = c->rssi * 4 - noise_floor();
             __asm__ volatile("memw" ::: "memory"); c->end = good ? 1 : -1;
             caps++;
             idle_turn(1000000);
@@ -1344,7 +1346,8 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             // the packet before a reply: record only its first half (all 64 data bits), then reply, then filter it
             before_reply = combo.active && locked && !held && split_mode && dual.hop && clean_fs4_now && tune.on && reply_late && tx_quick && !tune.dual &&
                            rp->code == 27 && combo.rx.denom && !((n + 1) & (combo.rx.denom - 1));
-            j.early = !locked ? 0 : before_reply || after_reply ? half_early : clean_early;     // half recordings: the last data symbol must fit
+            half = rp->code == 27 && combo.active && locked && !held && half_enough(dual.misses, (uint32_t)(esp_timer_get_time() / 1000));
+            j.early = !locked ? 0 : before_reply || after_reply || half ? half_early : clean_early;     // half recordings: the last data symbol must fit
             after_reply = before_reply;
             int64_t t_start = t_ref + ((int64_t)(n - n_ref) * (int64_t)P) +
                               (dual.r250 ? (int64_t)R250_AIM_US - j.early : -(int64_t)(target / SPS));
@@ -1355,6 +1358,9 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                 clean_time(0, (int)(clean_t_tune-clean_t_plan)); clean_time(1, (int)(e-clean_t_plan)); clean_time(2, (int)(clean_t_plan-tw0));
                 if (locked && clean_skip && e > t_start-(int)clean_lat+30) { clean_skipped++; lost_why = s3_full != tuned_fully ? LOST_TUNE : LOST_LATE; continue; }   /* too late: take the next slot */
             }
+#ifdef ELRS_STAGE1_SIMD
+            if (rx_resting) { elrs_wait_until(t_start-(int)clean_lat-rx_rest_lead); rx_wake(); }
+#endif
             elrs_wait_until(t_start-(clean_exact ? (int)clean_lat : 0));
             clean_time(3, (int)(esp_timer_get_time()-(t_start-(int)clean_lat)));
             clean_aim = t_start;
@@ -1367,7 +1373,8 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
         int64_t t0 = esp_timer_get_time();
         w_wait += t0 - tw0;
         j.whole = false;
-        if (clean_whole && !before_reply && rp->code == 27 && combo.active && locked && split_mode && clean_fs4_now && dual.hop && elrs_vec_s1_diff >= 0 &&
+        if (half) half_n++;
+        if (clean_whole && !half && !before_reply && rp->code == 27 && combo.active && locked && split_mode && clean_fs4_now && dual.hop && elrs_vec_s1_diff >= 0 &&
             (held || clean_last_whole || (!clean_worker_busy && !uxQueueMessagesWaiting(dual_jobs)))) {
             if (!clean_capture_whole()) { lost_why = LOST_WHOLE; continue; }
             j.whole = true;
@@ -1387,8 +1394,11 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             if (j.latency < 400) clean_lat += (j.latency-clean_lat)/16;
             j.late = clean_aim ? (int)(combo_adc_time-clean_aim)-(clean_exact ? 0 : 178) : 0;
             if (clean_exact) { t0 = combo_adc_time; j.latency = 0; }
-            j.rssi = (j.whole && clean_rssi_mid) ? clean_mid_rssi : (int16_t)phy_get_rssi();
-            j.snr_q4 = j.rssi * 4 - (int16_t)phy_get_noise_floor();
+            j.rssi = (j.whole && clean_rssi_mid) ? clean_mid_rssi : rssi_now();
+            j.snr_q4 = j.rssi * 4 - noise_floor();
+#ifdef ELRS_STAGE1_SIMD
+            if (locked && !before_reply) rx_rest();         // until the next recording
+#endif
         }
 #if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
         if (split_mode) {

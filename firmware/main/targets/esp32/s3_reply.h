@@ -48,6 +48,7 @@ static bool tx_tone_start(unsigned mhz, int khz, int backoff) {
     return s3_pll_ok();
 }
 static bool combo_radio_start(const combo_radio_state_t *s, int channel) {
+    rx_wake();
     REG_WRITE(COMBO_ADC_REG,0);
     REG_WRITE(COMBO_DAC_REG,0);
     rom_pbus_xpd_rx_off();

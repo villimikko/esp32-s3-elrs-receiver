@@ -49,7 +49,7 @@ static inline __attribute__((always_inline)) bool clean_capture_whole(void) {
     REG_WRITE(SRAM_OWNER_REG,(owner&~15u)|2u);
     esp_rom_delay_us(1);
     portENABLE_INTERRUPTS();
-    if (clean_rssi_mid) clean_mid_rssi = (int16_t)phy_get_rssi();   // during the packet
+    if (clean_rssi_mid) clean_mid_rssi = rssi_now();   // during the packet
     const int end=whole_st.end=whole_find(a,false); why=2;
     if (end<0) goto fail;
     static int16_t state[16] __attribute__((aligned(16)));

@@ -111,9 +111,29 @@ static void reply(const char *s) {
 #include "burst_gain.h"
 #include "burst_limits.h"
 
+// Receiver rest: between two recordings the receiver's analog part is switched off, which keeps the chip cooler. The PLL stays on.
+// rx_rest_mode: 1 analog receiver off, +2 its clock off, +4 with the bus in software mode meanwhile; 0 never. TXREST mode lead_us
+extern void rom_pbus_xpd_rx_off(void), rom_pbus_xpd_rx_on(unsigned), rom_pbus_debugmode(void), rom_pbus_workmode(void), rom_set_rxclk_en(unsigned);
+static int rx_rest_mode = 7, rx_rest_lead = 100; static bool rx_resting; static unsigned rx_rests; static int64_t rx_rest_at, rx_rest_us;
+static void rx_rest(void) {
+    if (!rx_rest_mode || rx_resting) return;
+    rx_resting = true; rx_rests++; rx_rest_at = esp_timer_get_time();
+    if (rx_rest_mode & 4) rom_pbus_debugmode();
+    if (rx_rest_mode & 1) rom_pbus_xpd_rx_off();
+    if (rx_rest_mode & 2) rom_set_rxclk_en(0);
+}
+static void rx_wake(void) {
+    if (!rx_resting) return;
+    rom_set_rxclk_en(1);
+    rom_pbus_xpd_rx_on(1);
+    rom_pbus_workmode();
+    rx_resting = false; rx_rest_us += esp_timer_get_time() - rx_rest_at;
+}
+
 static int clean_settle = 300;
 static bool s3_skip_tune;
 static void prepare_rx(void) {
+    rx_wake();
     if (rx_ready && !rx_recalibration_stale()) {
         if (gain_mode == GAIN_MANUAL) gain_applied = rx_gain_verified_check(gain_code);
         return;
@@ -164,6 +184,13 @@ static void core_nap(int64_t t);                // elrs_cmd.h
 static bool acquire_nap;                        // sleep while recording
 extern int phy_get_rssi(void);
 extern int phy_get_noise_floor(void);
+// The chip's own estimate of the noise floor (quarter dB) falls to its lowest value now and then, always while the receiver rests: keep the last sensible one.
+static int16_t noise_floor(void) {
+    static int16_t good = -360; const int v = phy_get_noise_floor();
+    if (v > -420 && v < -240) good = (int16_t)v;
+    return good;
+}
+static int16_t rssi_now(void) { return (int16_t)(phy_get_rssi() - (phy_get_noise_floor() >> 2) + (noise_floor() >> 2)); }
 static bool acquire_iq(unsigned n, unsigned divider, unsigned *capture_us) {
     if (divider != 0 && divider != 1 && divider != 6) {
         reply("ERR rate\n");
@@ -278,6 +305,7 @@ static bool s3_quick_tune(unsigned mhz, int khz) {
         if (s3_pll_ok()) { s3_quick_ok++; return true; }
         s3_quick_bad++;
     }
+    rx_wake();
     set_rf_freq_offset(0, mhz, khz); s3_full++;
     const bool ok = s3_pll_ok();
     if (k < 100) { s3_cap[k] = ok ? read_pll_cap() : 0; s3_cap_uses[k] = 0; }
@@ -437,6 +465,7 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_wifi_set_promiscuous(true));
     ESP_ERROR_CHECK(esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE));
     prepare_rx();
+    ESP_ERROR_CHECK(esp_wifi_set_promiscuous(false));       // set up once with it; from here on nobody uses Wi-Fi packets, and handling them makes heat
     esp_log_level_set("*", ESP_LOG_NONE);
     /* USB may be unplugged when the host uses the UART bridge. */
     (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));

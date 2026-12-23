@@ -63,6 +63,8 @@ static __attribute__((noinline)) void clean_poll(void) {
     }
     if (!strcmp(l,"TXQUIT")) { clean_quit=true; ELRS_REPLY("TXOK quit\n"); return; }
     if (sscanf(l,"TXNAP %d",&part)==1) { nap_on=part; ELRS_REPLY("TXOK nap=%d slept_ms=%d\n",nap_on,(int)(nap_us/1000)); return; }     // 0: wait in a loop instead of sleeping
+    if (sscanf(l,"TXREST %d %d %d %d",&rx_rest_mode,&rx_rest_lead,&half_on,&half_level)>=1) { ELRS_REPLY("TXOK rest=%d lead=%d n=%u ms=%d chip=%d chan=%d half=%u\n",rx_rest_mode,rx_rest_lead,rx_rests,(int)(rx_rest_us/1000),chip_rssi,chan_db,half_n); return; }
+    if (sscanf(l,"TXPROM %d",&part)==1) { esp_wifi_set_promiscuous(part!=0); ELRS_REPLY("TXOK prom\n"); return; }
     if (!strcmp(l,"TXHEAT?")) { ELRS_REPLY("TXS heat temp=%d raw=%d on=%d amp=%d\n",chip_temp(),(int)phy_get_tsens_value(),(int)tune.on,(int)tune.amp); return; }     // temperature inside the chip, C
     if (!strcmp(l,"TXSR?")) { char h[200]; burst_serial_send(h,slow_text(h,sizeof h)); return; }     // replies at the slow rates
     if (!strcmp(l,"TXFL?")) { char h[160]; burst_serial_send(h,flrc_text(h,sizeof h)); return; }     // last FLRC packet: clearness, offset, repaired errors
