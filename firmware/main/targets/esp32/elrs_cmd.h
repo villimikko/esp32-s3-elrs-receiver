@@ -647,18 +647,17 @@ static void dual_worker(void *arg) {
                     // It always gives some bytes and only the CRC tells. So only while ordinary packets keep arriving: noise must not become control data after a lost link.
                     if (fine_track.n >= 40 && tb - clean_plain_time < 100000) {
                         const int keep = fine_flags; fine_tried = true; float turn0 = 0, time0 = -1e9f;
-                        fine_mem_t fm = fine_mem; fm.sp = j.whole ? (int16_t *)WHOLE_SPEC : rp->sf == 5 ? (int16_t *)chwork : NULL;       // the older decoder keeps its spectra there later
+                        fine_mem_t fm = fine_mem; fm.sp = j.whole ? (int16_t *)WHOLE_SPEC : rp->sf < 7 ? (int16_t *)chwork : NULL;       // the older decoder keeps its spectra there later
                         for (int look = 0; look < 3 && !fine; look++) {          // quick; quick in a wide window (the transmitter is up to 40 us late now and then); everything
                             if (look == 1 && combo.rx.denom && !(j.n_slot & (combo.rx.denom - 1))) break;       // the transmitter listens in this slot
                             const bool lost = look == 1 && tfix < -(2 << rp->sf);          // recorded too late for the reference chirps: predicted time, then later ones
                             if (look == 2) { fine_turn = turn0; fine_time = time0; }       // from the look with the same window
                             fine_flags = look == 2 ? (fine_wide > 2 ? keep | 256 : keep) : keep | (lost ? 160 : 32);
-                            fine_decode(&fm, qch, nyc, rp->sf, rp->cr, 8, lost ? tfix + (int)lrintf(fine_track.dt) : tfix, (look == 1 || look >= fine_wide) ? (rp->sf == 5 ? 44 : 72) : R250_WIN_NARROW + 2, fine_track.cfo, &fo);
+                            const int64_t f0 = esp_timer_get_time(); fine_decode(&fm, qch, nyc, rp->sf, rp->cr, 8, lost ? tfix + (int)lrintf(fine_track.dt) : tfix, (look == 1 || look >= fine_wide) ? (rp->sf == 5 ? 44 : 72) : R250_WIN_NARROW + 2, fine_track.cfo, &fo);
                             if (!look) { turn0 = fine_turn; time0 = fine_time; }
                             uint8_t first[8]; const bool all = look == 2;
+                            if (all && rp->sf < 7) { fine_us = (int)(esp_timer_get_time() - f0); fine_rounds++; }        // the whole full decode
                             if (all) { fine_left = (int)(late_by - esp_timer_get_time()); if (fine_left < fine_left_min) fine_left_min = fine_left; }
-                            if (all && fm.sp && fo.nsym) { const int ini = elrs_ota4_solve_init(fo.p); 
-                                if (ini != (int)expect && !((fo.p[0] & 3) == 2 && ini == (int)dual.base) && esp_timer_get_time() + (rp->sf == 5 ? 900 : 1750) < late_by) { fine_strengths(&fm, rp->sf, &fo); const int64_t a0 = esp_timer_get_time(); fine_again(&fm, rp->sf, rp->cr, 8, 3, &fo); fine_us = (int)(esp_timer_get_time() - a0); fine_rounds++; } }
                             for (int m = 0; m < (lost ? 16 : look == 2 && fine_list ? 8 : 1) && !fine; m++) {
                                 const int shift = m < 13 ? -m : m - 12;
                                 if (m && lost) fine_words(&fo, rp->sf, 8, shift);
@@ -666,8 +665,7 @@ static void dual_worker(void *arg) {
                                 const int ini = elrs_ota4_solve_init(fo.p);
                                 fine = ini == (int)expect || ((fo.p[0] & 3) == 2 && ini >= 0 && (clean_sync14 ? ini == (int)dual.base : (unsigned)(ini >> 8) == dual.crc_hi));
                                 // Fits by chance, but is it a signal at all?
-                                if (fine && all && fm.sp) fine_strengths(&fm, rp->sf, &fo);
-                                if (fine && !(all ? !fm.sp || fine_clear(&fm, rp->sf, rp->cr, 8, fo.nsym, fo.p) > 2.4f : fo.clear > FINE_CLEAR_Q)) { fine = false; fine_noise++; }
+                                if (fine && !(all ? rp->sf > 6 || fine_real(&fm, rp->sf, rp->cr, &fo) : fo.clear > FINE_CLEAR_Q)) { fine = false; fine_noise++; }
                                 if (fine) { fine_look[look]++; if (!lost && look < 2) { clean_plain_time = tb; fine_plain = true; }
                                     // a full decode counts as ordinary when it is the second within 100 ms: by chance about one in a million
                                     if (look == 2 && !m) { if (tb - fine_full_time < 100000) clean_plain_time = tb; fine_full_time = tb; } fine_look0 = look == 0; if (look == 2 && m) fine_listed++; if (lost) fo.t -= 2 * shift; else if (!look) fine_track.dt += (fo.t - tfix - fine_track.dt) / 32; }
