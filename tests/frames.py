@@ -33,6 +33,15 @@ import functools, operator
 c = f["osd"]; check(c[:5] == b"$M>\x16\x96" and len(c) == 28 and functools.reduce(operator.xor, c[3:]) == 0 and c[11] == 1 and c[22] == 0, "DisplayPort status")
 c = f["gps"]; i = lambda a, b: int.from_bytes(c[a:b], "big", signed=True)
 check(sum(a == "gps" for a, b in (l for l in lines if len(l) == 2)) == 1 and c[:3] == b"\xc8\x11\x02" and crc(c[2:18], 0xD5, 8) == c[18] and abs(i(3, 7) / 1e7 - 48.1173) < 1e-6 and abs(i(7, 11) / 1e7 - 11.516667) < 1e-6 and i(11, 13) == 415 and i(13, 15) == 8440 and i(15, 17) == 1545 and c[17] == 8, "GPS sentences to a CRSF frame, wrong checksum refused")
+def ints(c, sizes):
+    ok = c[0] == 0xC8 and c[1] == len(c) - 2 and crc(c[2:-1], 0xD5, 8) == c[-1]; v = []; at = 3
+    for s in sizes: v.append(int.from_bytes(c[at:at + abs(s)], "big", signed=s < 0)); at += abs(s)
+    return v if ok and at == len(c) - 1 else None
+h = [f["hott%d" % k] for k in range(8)]
+check(f["hottn"] == b"\x02" and [c[2] for c in h] == [9, 2, 8, 12, 13, 14, 14, 10], "HoTT: two answers accepted, a wrong sum refused")
+check(ints(h[0], [2, -2]) == [10100, 0] and ints(h[2], [2, 2, 3, 1]) == [148, 123, 770, 0] and ints(h[3], [1, 3]) == [1, 12340] and ints(h[4], [1, -2, -2]) == [1, 250, -50], "HoTT: height, battery, speed of rotation, temperature")
+g = ints(h[1], [-4, -4, 2, 2, 2, 1]); check(g and abs(g[0] / 1e7 - (48 + 7.038 / 60)) < 1e-6 and abs(g[1] / 1e7 + 11 + 31 / 60) < 1e-6 and g[2:] == [410, 8400, 1545, 9], "HoTT: GPS")
+check(ints(h[5], [1] + [2] * 14) == [1] + [(180 + k) * 20 for k in range(14)] and ints(h[6], [1, 2, 2, 2]) == [129, 7400, 7500, 14800] and ints(h[7], [2]) == [360], "HoTT: cells, voltages, speed")
 c = f["crsf16"]; check(bits(c[3:25]) == ch, "CRSF with all 16 channels")
 # the settings menu, read as the radio's script reads it
 def text(b, at): e = b.index(0, at); return b[at:e].decode(), e + 1

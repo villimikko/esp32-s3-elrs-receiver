@@ -8,7 +8,8 @@
 #include "serial_frames.h"
 #include "outputs.h"
 #include "receiver_menu.h"
-enum { SER_CRSF, SER_CRSF_INV, SER_SBUS, SER_SBUS_INV, SER_SUMD, SER_DJI, SER_HOTT, SER_MAVLINK, SER_DISPLAYPORT, SER_GPS, SER_OFF=255 };       // numbers as in ELRS (HoTT is not made)
+#include "hott.h"
+enum { SER_CRSF, SER_CRSF_INV, SER_SBUS, SER_SBUS_INV, SER_SUMD, SER_DJI, SER_HOTT, SER_MAVLINK, SER_DISPLAYPORT, SER_GPS, SER_OFF=255 };       // numbers as in ELRS
 #define SER_PORT UART_NUM_1
 enum { SER_TX=43, SER_RX=44, MAV_BUF=1024, TLM_SLOTS=8 };
 static uint8_t ser_proto=SER_OFF, ser_last_pos, ser_source=255, ser_target=1; static volatile bool ser_again; static bool ser_open, ser_loop; static uint8_t ser_now=SER_OFF;
@@ -27,7 +28,7 @@ static bool ser_answers(uint8_t type) { return type==0x29 || type==0x2B; }      
 static void tlm_put(const uint8_t *f, int len) {
     if (len<4 || len>64) return;
     portENTER_CRITICAL(&tlm_mux); int at=-1, old=0;
-    for (int k=0; k<TLM_SLOTS && at<0; k++) if (tlm[k].len && tlm[k].f[2]==f[2]) at=k;
+    for (int k=0; k<TLM_SLOTS && at<0; k++) if (tlm[k].len && tlm[k].f[2]==f[2] && (f[2]<0x0C || f[2]>0x0E || tlm[k].f[3]==f[3])) at=k;       // speeds, temperatures and cells: one place per source
     for (int k=0; k<TLM_SLOTS && at<0; k++) if (!tlm[k].len) at=k;
     if (at<0) { while (old<TLM_SLOTS-1 && tlm[old].fresh) old++; at=old; }
     memcpy(tlm[at].f,f,(size_t)len); tlm[at].len=(uint8_t)len; tlm[at].fresh=1;
@@ -65,23 +66,42 @@ static void ser_uplink(void) {                              // a whole message f
 }
 static void ser_configure(void) {
     if (ser_open) { uart_driver_delete(SER_PORT); gpio_reset_pin((gpio_num_t)SER_TX); gpio_reset_pin((gpio_num_t)SER_RX); ser_open=false; }
-    const uint8_t p=ser_now=ser_proto; if (p==SER_OFF || p==SER_HOTT) return;
+    const uint8_t p=ser_now=ser_proto; if (p==SER_OFF) return;
     const bool sbus=p==SER_SBUS || p==SER_SBUS_INV || p==SER_DJI, inv=p==SER_CRSF_INV || p==SER_SBUS || p==SER_DJI;       // SBUS is inverted by nature
-    const uart_config_t c={.baud_rate=sbus ? 100000 : p==SER_SUMD || p==SER_DISPLAYPORT || p==SER_GPS ? 115200 : p==SER_MAVLINK ? 460800 : (int)ser_baud,.data_bits=UART_DATA_8_BITS,
-        .parity=sbus ? UART_PARITY_EVEN : UART_PARITY_DISABLE,.stop_bits=sbus ? UART_STOP_BITS_2 : UART_STOP_BITS_1,.source_clk=UART_SCLK_DEFAULT};
+    const uart_config_t c={.baud_rate=sbus ? 100000 : p==SER_HOTT ? 19200 : p==SER_SUMD || p==SER_DISPLAYPORT || p==SER_GPS ? 115200 : p==SER_MAVLINK ? 460800 : (int)ser_baud,.data_bits=UART_DATA_8_BITS,
+        .parity=sbus ? UART_PARITY_EVEN : UART_PARITY_DISABLE,.stop_bits=sbus || p==SER_HOTT ? UART_STOP_BITS_2 : UART_STOP_BITS_1,.source_clk=UART_SCLK_DEFAULT};
     if (uart_driver_install(SER_PORT,512,512,0,NULL,0)!=ESP_OK || uart_param_config(SER_PORT,&c)!=ESP_OK) return;
     esp_rom_gpio_connect_in_signal(GPIO_MATRIX_CONST_ONE_INPUT,U0RXD_IN_IDX,false);       // these pads were the second command port: no commands from the flight controller
     if (uart_set_pin(SER_PORT,SER_TX,SER_RX,UART_PIN_NO_CHANGE,UART_PIN_NO_CHANGE)!=ESP_OK) return;
     uart_set_line_inverse(SER_PORT,inv ? UART_SIGNAL_TXD_INV|UART_SIGNAL_RXD_INV : 0);
-    if (ser_loop) { gpio_input_enable((gpio_num_t)SER_TX); esp_rom_gpio_connect_in_signal(SER_TX,U1RXD_IN_IDX,false); }      // test: read our own output pin
+    if (p==SER_HOTT) {      // one wire on D6: we only pull it low, a resistor pulls it up, and both hear everything
+        gpio_set_pull_mode((gpio_num_t)SER_TX,GPIO_PULLUP_ONLY); gpio_set_direction((gpio_num_t)SER_TX,GPIO_MODE_INPUT_OUTPUT_OD);
+        esp_rom_gpio_connect_out_signal(SER_TX,U1TXD_OUT_IDX,false,false); esp_rom_gpio_connect_in_signal(SER_TX,U1RXD_IN_IDX,false);
+    } else if (ser_loop) { gpio_input_enable((gpio_num_t)SER_TX); esp_rom_gpio_connect_in_signal(SER_TX,U1RXD_IN_IDX,false); }      // test: read our own output pin
     if (p==SER_MAVLINK && !mav_buf) mav_buf=heap_caps_malloc(MAV_BUF,MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
     ser_open=true;
+}
+// HoTT: ask one device every 150 ms, or 10 ms after an answer; all of them for the first 30 s of a link, later only those that answered. Changed values at once, others every 5 s.
+static RTC_DATA_ATTR hott_t hott; static uint32_t hott_ask;
+static void hott_run(uint32_t now) {
+    static uint32_t start, at; static uint8_t next, second; static bool searching=true;
+    if (out_lost && searching) start=now;
+    if (now-start>=30000) searching=false;
+    if (second && now!=at) { uart_write_bytes(SER_PORT,&second,1); second=0; }
+    if ((int32_t)(now-hott_ask)<0) return;
+    hott_ask=now+150;
+    for (int k=0; k<HOTT_DEVICES; k++) { const int d=next; next=(uint8_t)((next+1)%HOTT_DEVICES); if (searching || hott.present[d]) { const uint8_t c=0x80; hott.n=0; uart_write_bytes(SER_PORT,&c,1); second=hott_id[d]; at=now; break; } }
+}
+static void hott_answer(uint32_t now) {
+    static RTC_DATA_ATTR struct { uint32_t t; uint8_t sum; } sent[HOTT_FRAMES]; uint8_t f[64]; hott_ask=now+10; ser_in_frames++;
+    for (int k=0; k<HOTT_FRAMES; k++) { const int n=hott_frame(&hott,k,f); if (n && (f[n-1]!=sent[k].sum || now-sent[k].t>=(k ? 5000u : 1000u))) { sent[k].sum=f[n-1]; sent[k].t=now; tlm_put(f,n); } }
 }
 static void ser_receive(crsf_stream_t *s) {
     uint8_t b[64]; int n;
     while ((n=uart_read_bytes(SER_PORT,b,sizeof b,0))>0) {
         ser_in_bytes+=(unsigned)n;
         if (ser_now==SER_GPS) { static gps_t gps; uint8_t f[64]; for (int k=0; k<n; k++) { const int len=gps_byte(&gps,(char)b[k],f); if (len) { ser_in_frames++; tlm_put(f,len); } } }
+        else if (ser_now==SER_HOTT) { for (int k=0; k<n; k++) if (hott_byte(&hott,b[k])>=0) hott_answer(out_clock()); }
         else if (ser_now==SER_MAVLINK) {
             if (mav_buf && !out_lost) { portENTER_CRITICAL(&tlm_mux); for (int k=0; k<n; k++) { if (mav_in-mav_out<MAV_BUF) mav_buf[mav_in++%MAV_BUF]=b[k]; else ser_mav_lost++; } portEXIT_CRITICAL(&tlm_mux); }
         } else if (ser_now==SER_CRSF || ser_now==SER_CRSF_INV) for (int k=0; k<n; k++) {
@@ -131,6 +151,7 @@ static void ser_run(void *arg) {
             break;
         case SER_SBUS: case SER_SBUS_INV: case SER_DJI: if (ever && now-t_rc>=9 && (!lost || ser_last_pos)) { n=frame_sbus(ch,!fresh,lost,ser_now==SER_DJI,f); t_rc=now; } break;
         case SER_SUMD: if (ever && now-t_rc>=10 && (!lost || ser_last_pos)) { n=frame_sumd(ch,false,f); t_rc=now; } break;
+        case SER_HOTT: hott_run(now); break;
         case SER_DISPLAYPORT: if (now-t_rc>=100) { const bool a=chan_armed && !lost; uart_write_bytes(SER_PORT,f,(size_t)frame_displayport(101,a,f)); n=frame_displayport(150,a,f); t_rc=now; } break;
         case SER_MAVLINK:
             if (fresh && now-t_rc>=10) { n=mavlink_channels(&ser_seq,ser_source,ser_target,ch,f); t_rc=now; }
@@ -164,7 +185,7 @@ static int menu_get(int id) {
 static bool menu_set(int id, int v) {
     out_cfg_t c=out_cfg[menu_out];
     switch (id) {
-    case M_PROTO: if (v==SER_HOTT) return false; ser_set(v==10 ? SER_OFF : (uint8_t)v); return true;
+    case M_PROTO: ser_set(v==10 ? SER_OFF : (uint8_t)v); return true;
     case M_FAILSAFE: ser_last_pos=(uint8_t)v; return cfg_u8("serfs",ser_last_pos);
     case M_TARGET: ser_target=(uint8_t)v; return cfg_u8("mavdst",ser_target); case M_SOURCE: ser_source=(uint8_t)v; return cfg_u8("mavsrc",ser_source);
     case M_TEAM_CH: team_ch=(uint8_t)(v+5); return cfg_u8("teamch",team_ch); case M_TEAM_POS: team_pos=(uint8_t)v; return cfg_u8("teampos",team_pos);
@@ -198,6 +219,6 @@ static bool ser_command(const char *l) {
     if (sscanf(l,"TXSERLOOP %d",&v)==1) { ser_loop=v!=0; ser_again=true; ELRS_REPLY("TXOK loop\n"); return true; }
     if (sscanf(l,"TXSERFS %d",&v)==1) { ser_last_pos=v!=0; ELRS_REPLY(cfg_u8("serfs",ser_last_pos) ? "TXOK saved\n" : "TXERR nvs\n"); return true; }
     if (!strncmp(l,"TXSERIN ",8)) { uint8_t b[60]; int n=0; unsigned x; for (l+=8; n<60 && sscanf(l,"%2x",&x)==1; l+=2) b[n++]=(uint8_t)x; if (ser_open && ser_loop) uart_write_bytes(SER_PORT,b,(size_t)n); ELRS_REPLY("TXOK bytes=%d\n",n); return true; }
-    if (sscanf(l,"TXSER %d",&v)==1) { if (v!=-1 && (v<0 || v>SER_GPS || v==SER_HOTT)) ELRS_REPLY("TXERR protocol\n"); else { ser_set(v<0 ? SER_OFF : (uint8_t)v); ELRS_REPLY("TXOK saved\n"); } return true; }
+    if (sscanf(l,"TXSER %d",&v)==1) { if (v!=-1 && (v<0 || v>SER_GPS)) ELRS_REPLY("TXERR protocol\n"); else { ser_set(v<0 ? SER_OFF : (uint8_t)v); ELRS_REPLY("TXOK saved\n"); } return true; }
     return false;
 }

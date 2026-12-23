@@ -8,6 +8,7 @@
 #include "crsf_frame.h"
 #include "serial_frames.h"
 #include "receiver_menu.h"
+#include "hott.h"
 static void data_next(void) { data_demo(); }
 #include <complex.h>                    // last: its I would clash with a name in the decoder
 
@@ -196,6 +197,13 @@ static int print_frames(void) {
     uint16_t ch[16]; for (int k = 0; k < 16; k++) ch[k] = (uint16_t)(172 + k * 109); const link_info_t l = {-73, 97, 8, 27, 3}; uint8_t f[80], seq = 7;
     print_frame("crsf", f, frame_channels(ch, &l, false, f)); print_frame("crsf16", f, frame_channels(ch, &l, true, f)); print_menu(); print_frame("link", f, frame_link(&l, f)); print_frame("sbus", f, frame_sbus(ch, true, false, false, f)); print_frame("sbusfs", f, frame_sbus(ch, false, true, false, f));
     print_frame("dji", f, frame_sbus(ch, false, false, true, f)); print_frame("sumd", f, frame_sumd(ch, false, f)); print_frame("mavrc", f, mavlink_channels(&seq, 255, 1, ch, f)); print_frame("osd", f, frame_displayport(150, true, f)); { static const char t[] = "$GPVTG,084.4,T,077.8,M,022.4,N,041.5,K*4A\r\n$GPGGA,12$GPGGA,123519,4807.038,N,01131.000,W,1,08,0.9,545.4,M,46.9,M,,*54\r\n$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n"; static gps_t gps; for (const char *c = t; *c; c++) { const int n = gps_byte(&gps, *c, f); if (n) print_frame("gps", f, n); } }
+    // HoTT answers of an electric and a GPS module between other bytes, values as in frames.py; and one with a wrong sum
+    static hott_t h; uint8_t a[45] = {0x7C, 0x8E}; for (int k = 0; k < 14; k++) a[6 + k] = (uint8_t)(180 + k);
+    a[20] = 74; a[22] = 75; a[24] = 45; a[25] = 15; a[26] = 520 & 255; a[27] = 520 >> 8; a[28] = 123; a[30] = 148; a[32] = 77; a[34] = (30000 - 150) & 255; a[35] = (30000 - 150) >> 8; a[37] = 1234 & 255; a[38] = 1234 >> 8; a[41] = 36; a[43] = 0x7D;
+    uint8_t gp[45] = {0x7C, 0x8A}; gp[6] = 42; gp[7] = 41; gp[10] = 4807 & 255; gp[11] = 4807 >> 8; gp[12] = 380 & 255; gp[13] = 380 >> 8; gp[14] = 1; gp[15] = 1131 & 255; gp[16] = 1131 >> 8; gp[21] = 510 & 255; gp[22] = 510 >> 8; gp[23] = 30000 & 255; gp[24] = 30000 >> 8; gp[26] = 9; gp[36] = 545 & 255; gp[37] = 545 >> 8; gp[43] = 0x7D;
+    int seen = 0; for (int r = 0; r < 3; r++) { uint8_t *q = r == 1 ? gp : a; q[44] = 0; if (r == 2) q[30] = 99; for (int k = 0; k < 44; k++) q[44] += q[k]; if (r == 2) q[44]++; seen += hott_byte(&h, 0x80) >= 0; seen += hott_byte(&h, q[1]) >= 0; for (int k = 0; k < 45; k++) seen += hott_byte(&h, q[k]) >= 0; }
+    for (int k = 0; k < HOTT_FRAMES; k++) { char name[8] = "hott0"; name[4] = (char)('0' + k); print_frame(name, f, hott_frame(&h, k, f)); }
+    f[0] = (uint8_t)seen; print_frame("hottn", f, 1);
     print_frame("mavradio", f, mavlink_radio(&seq, 255, &l, 80, f)); return 0;
 }
 int main(int argc, char **argv) {
