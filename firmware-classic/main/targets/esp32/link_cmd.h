@@ -13,7 +13,7 @@ static void link_poll(void) {
     char l[96]; int v;
     if (burst_serial_poll_line(l, sizeof l) != 1) return;
     if (!strncmp(l, "BIND", 4) && elrs_setup_command(l)) return;   // BIND <phrase> | BIND - ; reset afterwards
-    if (ser_command(l)) return;                                     // serial port and servo outputs (serial_port.h)
+    if (rest_command(l) || ser_command(l)) return;                                     // serial port and servo outputs (serial_port.h)
     if (sscanf(l, "MODEL %d", &v) == 1 && v >= -1 && v <= 63) {              // receiver number for Model Match, -1 = off; stored
         ELRS_REPLY(model_store(v < 0 ? 255 : v) ? "TXOK model %d\n" : "TXERR nvs %d\n", v); return; }
     if (sscanf(l, "TXLATE %d", &v) == 1) { reply_late = v != 0; ELRS_REPLY("TXOK late\n"); return; }

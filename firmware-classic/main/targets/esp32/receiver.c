@@ -18,6 +18,7 @@
 #include "rx_lo.h"
 #include "rx_bandwidth.h"
 #include "esp_wifi.h"
+#include <math.h>
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -79,10 +80,13 @@ static void reply(const char *fmt, ...) {
     if (length > 0) burst_serial_send(text, length < sizeof(text) ? length : sizeof(text) - 1);
 }
 
+extern int phy_get_rssi(void), phy_get_noise_floor(void);
+#include "rest.h"
 static void tune_rx(unsigned mhz);
 static void apply_gain(void);
 static bool rx_ready;
 static void prepare_rx(void) {
+    rx_wake();
     if (!rx_ready || rx_recalibration_stale()) {
         tune_rx(frequency_mhz);
         rx_ready = true;
@@ -99,7 +103,6 @@ static void prepare_rx(void) {
 /* Clock selectors: 0=16 MS/s, 1=80 MS/s, 2=40 MS/s. Hardware sampling,
  * not software decimation. Rates inferred from capture-duration slopes. */
 static int64_t combo_adc_time;
-extern int phy_get_rssi(void), phy_get_noise_floor(void);
 static bool acquire_iq(unsigned n, unsigned source, unsigned clock, unsigned *capture_us) {
     if (n < 256 || n > MAX_SAMPLES || source > 3 || clock > 2) {
         reply("ERR args\n");
@@ -170,6 +173,7 @@ static bool acquire_fast(unsigned n, unsigned *us) {
     int64_t start = combo_adc_time = esp_timer_get_time();
     REG_SET_BIT(DUMP_CTRL, BIT(19));
     REG_CLR_BIT(DUMP_CTRL, BIT(19));
+    core_nap(start + n / 16);                /* the recording stops by itself */
     while (!(REG_READ(DUMP_CTRL) & BIT(18)) && esp_timer_get_time() - start < 20000) {}
     uint32_t result = REG_READ(DUMP_CTRL), status = REG_READ(DUMP_STATUS);
     *us = esp_timer_get_time() - start;
@@ -338,6 +342,7 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
     ESP_ERROR_CHECK(esp_wifi_set_promiscuous(true));
     ESP_ERROR_CHECK(esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE));
+    ESP_ERROR_CHECK(esp_wifi_set_promiscuous(false));       /* set up once with it; from here on nobody uses Wi-Fi packets, and handling them makes heat */
     prepare_rx();
     gain_max = (REG_READ(RX_GAIN) >> 8) & 127;
     REG_CLR_BIT(RX_GAIN, BIT(23)); /* Hardware AGC is the default. */

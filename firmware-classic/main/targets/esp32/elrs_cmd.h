@@ -927,6 +927,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
         int64_t t_ref = dual.t_ref; int32_t n_ref = dual.n_ref; int idx_ref = dual.idx_ref;
         portEXIT_CRITICAL(&dual.mux);
         if (combo.active && locked && combo_slot(t_ref, n_ref, idx_ref)) continue;
+        int64_t t_plan = 0;
         if (phase) {
             int64_t now = esp_timer_get_time();
             int32_t n = n_ref + (int32_t)((now + ELRS_PLAN_MARGIN_US - t_ref) / (int64_t)P) + 1;
@@ -966,7 +967,9 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                               (dual.r250 ? (int64_t)R250_AIM_US : -(int64_t)(target / SPS));
             if (locked) last_cap_t = t_ref + ((int64_t)(n - n_ref) * (int64_t)P);
             if (t_start - esp_timer_get_time() > 50000) { vTaskDelay(1); continue; }   /* stale timing: re-plan */
+            if (locked) rest_until(t_start);
             elrs_wait_until(t_start);
+            t_plan = t_start;
         }
 #ifdef ELRS_TUNE_FAST
         if (!phase && elrs_tuned_mhz != frequency_mhz) { ELRS_TUNE_FAST(frequency_mhz); elrs_tuned_mhz = frequency_mhz; }
@@ -981,12 +984,15 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
         if (split_mode) {
             if (j.locked) {
                 if (combo.active && reply_late && rp->hz == 250) { reply_now = true; combo_slot(t_ref, n_ref, idx_ref); reply_now = false; }
+                if (rp->hz == 250 && (!ctx.on || reply_late)) rx_rest();          // until the next recording. Not at 500 Hz: too little time, and a reply may come first
                 const int64_t pa = esp_timer_get_time(); xQueueReceive(dual_free, &b, portMAX_DELAY);
                 const int64_t pb = esp_timer_get_time(); prof[1] += pb - pa; profn[0]++;
                 j.buf = b; j.split = true; j.t0 = t0;
                 /* stage 1 straight from the raw dump words (no pack pass); core 1 finishes the filter */
                 fir_prepare((uint32_t *)ELRS_SAMPLES, j.ncap);
                 j.ny = fir_run((const uint32_t *)ELRS_SAMPLES, j.ncap, chbuf[b], 1700);
+                const int db = rest_measure(chbuf[b], j.ny, combo.rx.denom && !(j.n_slot & (combo.rx.denom - 1)), (int)(t0 - t_plan));
+                j.rssi = level_rssi(db); j.snr_q4 = level_snr_q4(db);
                 w_acq += esp_timer_get_time() - t0; prof[2] += esp_timer_get_time() - pb;
                 caps++;
                 xQueueSend(dual_jobs, &j, portMAX_DELAY);

@@ -8,8 +8,9 @@ chip() { gcc -O2 -Wall -Wno-unused-function -Wno-unused-variable "$@" -o "$out/c
 chip -DCHIP_8266 -I../firmware-esp8266 chips_test.c
 chip -DCHIP_C3 -I../firmware-c3/main/targets/esp32c3 chips_test.c
 chip -I../firmware-classic/main/elrs -I../firmware-classic/main/targets/esp32 chips_test.c ../firmware-classic/main/elrs/elrs_lora.c
+mkdir "$out/driver"; : > "$out/driver/ledc.h"; : > "$out/driver/gpio.h"          # the test brings its own small stand-ins
 # serial frames of the classic ESP32: the same as the ESP32-S3's
 gcc -O2 -Wall -Wno-unused-function -DCHIP_S3 -I../firmware/main/elrs -I../firmware/main/targets/esp32 ports_test.c -o "$out/s3" -lm &&
-gcc -O2 -Wall -Wno-unused-function -I../firmware-classic/main/elrs -I../firmware-classic/main/targets/esp32 ports_test.c ../firmware-classic/main/elrs/elrs_lora.c -o "$out/classic" -lm &&
+gcc -O2 -Wall -Wno-unused-function -I"$out" -I../firmware-classic/main/elrs -I../firmware-classic/main/targets/esp32 ports_test.c ../firmware-classic/main/elrs/elrs_lora.c -o "$out/classic" -lm &&
 "$out/s3" frames > "$out/a" && "$out/classic" frames > "$out/b" && cmp "$out/a" "$out/b" && echo "ok      classic ESP32, CRSF and SBUS frames equal the ESP32-S3's ($(wc -l < "$out/a") lines)" && "$out/classic" || status=1
 rm -r "$out"; exit $status
