@@ -11,6 +11,9 @@ its source. The chips have separate folders; a version says which of them it cha
   with a real transmitter on any chip.
 - **ESP32-C3: 244 instead of 196 packets/s at 250 Hz** with an ESP8285 transmitter module (246 sent). That module sends a packet 17 us late every 25 ms, and the
   decoder refused those. The ESP8266 code has the same change, not tried on the board.
+- **The ESP32-C3 works as a receiver** and no longer only for a set time: starts at power-on, finds 250 or 500 Hz, follows a change of rate, comes back after a
+  loss, gives channels with a failsafe and CRSF or SBUS on GPIO4 (off by default), restarts if it hangs. First packet of the link after 0.06 to 1.7 s, mostly
+  0.2 s (before: 0.5 to 7 s). 500 Hz and the change of rate only on a PC so far.
 - The ESP8266 version stays as a demonstration and is not developed further.
 
 **Measured with this version** (one short run each, indoors, 23 December 2026)
