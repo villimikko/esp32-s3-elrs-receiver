@@ -205,6 +205,11 @@ idf.py -C firmware-classic -p /dev/ttyUSB0 flash
 Without a stored binding it opens a Wi-Fi setup page (network `ELRS-SDR-…`, password `expresslrs`, http://192.168.4.1). `BIND`,
 `TXON` and `TXOFF` work as above; status is `TXN?`. `python3 tools/classic.py "CMD"` sends commands.
 
+Control outputs, off as delivered and stored once set: `TXSER 0` CRSF, 1 inverted CRSF, 2 SBUS, 3 inverted SBUS on GPIO19 (output only), `TXSER -1` off.
+Up to four servo outputs on GPIO 4, 21, 22, 23, 25, 26, 27, 32 or 33: `TXOUT n gpio channel failsafe_us [reverse] [needs_arm]`, for example
+`TXOUT 1 25 1 1500 0 0`; `TXOUT n 0` turns one off, `TXOUT?` shows them. failsafe_us 0: no pulses. An output waits for the arm switch (channel 5, off once, then on) unless
+the last number is 0. Failsafe 0.4 s after the last packet (`TXOUTFS`, 100 to 450 ms). Checked on the board by reading its own pins, not with real servos or a flight controller.
+
 **ESP32-C3** (its own USB port):
 
 ```

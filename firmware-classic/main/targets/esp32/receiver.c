@@ -18,6 +18,7 @@
 #include "rx_lo.h"
 #include "rx_bandwidth.h"
 #include "esp_wifi.h"
+#include <math.h>
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -80,10 +81,13 @@ static void reply(const char *fmt, ...) {
     if (length > 0) burst_serial_send(text, length < sizeof(text) ? length : sizeof(text) - 1);
 }
 
+extern int phy_get_rssi(void), phy_get_noise_floor(void);
+#include "rest.h"
 static void tune_rx(unsigned mhz);
 static void apply_gain(void);
 static bool rx_ready;
 static void prepare_rx(void) {
+    rx_wake();
     if (!rx_ready || rx_recalibration_stale()) {
         tune_rx(frequency_mhz);
         rx_ready = true;
@@ -175,6 +179,7 @@ static bool acquire_fast(unsigned n, unsigned *us) {
     REG_WRITE(DUMP_CTRL, n | BIT(16) | BIT(31));
     int64_t start = combo_adc_time = esp_timer_get_time();
     acquire_go();
+    if (n > 6000) core_nap(start + n / 16);  /* the recording stops by itself; not in the short first part of two (two_parts.h) */
     while (!(REG_READ(DUMP_CTRL) & BIT(18)) && esp_timer_get_time() - start < 20000) {}
     uint32_t result = REG_READ(DUMP_CTRL), status = REG_READ(DUMP_STATUS);
     *us = esp_timer_get_time() - start;
@@ -254,7 +259,7 @@ static void elrs_autorun(void) {
     unsigned uid = ((unsigned)u[2] << 24) | ((unsigned)u[3] << 16) | ((unsigned)u[4] << 8) | u[5];
     reply("AUTO receiving 250 Hz hop mode (send any byte to stop)\n");
     elrs_req_hop = true;
-    memset(&combo, 0, sizeof combo); combo.active = combo.rf = true; combo.u4 = u[4]; combo.deadline = INT64_MAX; model_load();
+    memset(&combo, 0, sizeof combo); combo.active = combo.rf = true; combo.u4 = u[4]; combo.deadline = INT64_MAX; model_load(); ser_load();
     elrs_dual_run(0xFFFFFFFFu, uid, 250, true);
 }
 
@@ -344,6 +349,7 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
     ESP_ERROR_CHECK(esp_wifi_set_promiscuous(true));
     ESP_ERROR_CHECK(esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE));
+    ESP_ERROR_CHECK(esp_wifi_set_promiscuous(false));       /* set up once with it; from here on nobody uses Wi-Fi packets, and handling them makes heat */
     prepare_rx();
     gain_max = (REG_READ(RX_GAIN) >> 8) & 127;
     REG_CLR_BIT(RX_GAIN, BIT(23)); /* Hardware AGC is the default. */

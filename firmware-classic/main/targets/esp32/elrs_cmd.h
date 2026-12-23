@@ -491,6 +491,7 @@ static uint64_t prof[5]; static unsigned profn[2];
 #include "weak_test.h"
 #include "two_parts.h"
 static unsigned prof_max; static bool tune_auto = true, was_two;
+#include "serial_port.h"
 #include "link_cmd.h"
 static void dual_worker(void *arg) {
     (void)arg;
@@ -650,7 +651,7 @@ static void dual_worker(void *arg) {
             int32_t est = dual.n_ref + elrs_slots(t_sfd - dual.t_ref, (int64_t)P);
             int32_t dlt = (int32_t)((uint8_t)(n_dec - (uint8_t)est));
             if (dlt > 128) dlt -= 256;
-            bool ok = true;
+            bool ok = true, counts = false;          // counts: an accepted packet of a proven link, also for the outputs
             if (dual.r250 && dual.nonce_stage < 2) {
                 /* the CRC init check is only 6 bits before the nonce is known: confirm the nonce with a
                    second decode whose nonce matches the timing prediction exactly */
@@ -705,7 +706,8 @@ static void dual_worker(void *arg) {
                 const bool sure = type == 2 && init == (int)dual.base && d[0].payload[2] == (uint8_t)n_abs && d[0].payload[5] == (uint8_t)combo.u4;
                 const bool proven = !combo.active || sure || t_sfd - proof_t < 8 * rp->us || t_sfd - proof_first < 100000;
                 if (dual.locked && j.locked) { if (proven) proof_t = t_sfd; else { proof_first = t_sfd; proof_held++; dual.fail_run = fails + 1; } }
-                if (dual.locked && j.locked && proven) {
+                counts = dual.locked && j.locked && proven;
+                if (counts) {
                     good_run++; clock_learn(dual.t_ref + (int64_t)(n_abs - dual.n_ref) * rp->us, n_abs);
                     dual.valid++; if (j.hidden) hide.wrong++;
                     if (combo.active) combo_record(d[0].payload, n_abs, t_sfd, (dual.idx_ref + (n_abs >> 2) - (dual.n_ref >> 2)) % 240,
@@ -724,6 +726,7 @@ static void dual_worker(void *arg) {
                 }
             }
             portEXIT_CRITICAL(&dual.mux);
+            if (counts && combo.active) ser_packet(d[0].payload, n_abs, t_sfd, j.rssi, j.snr_q4);
         }
         if (j.locked) { const unsigned b = (unsigned)(esp_timer_get_time() - tb) / 500u; lost.busy[b > 7 ? 7 : b]++; }
         dual.busy_us += esp_timer_get_time() - tb; if (j.split) { const unsigned us = (unsigned)(esp_timer_get_time() - tb); prof[4] += us; if (us > prof_max) prof_max = us; }
@@ -989,6 +992,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             }
         }
         if (combo.active && locked && !held && combo_slot(t_ref, n_ref, idx_ref)) { lost_why = LOST_REPLY; continue; }
+        int64_t t_plan = 0;
         if (phase) {
             int64_t now = esp_timer_get_time();
             int32_t n = n_ref + (int32_t)((now + ELRS_PLAN_MARGIN_US - (locked && was_two ? 150 : 0) - t_ref) / (int64_t)P) + 1;      // the recording starts 217 us after that
@@ -1034,6 +1038,8 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             if (locked) last_cap_t = t_ref + ((int64_t)(n - n_ref) * (int64_t)P);
             if (t_start - esp_timer_get_time() > 50000) { vTaskDelay(1); continue; }   /* stale timing: re-plan */
             const int slack = (int)(t_start - esp_timer_get_time()); if (locked && slack < lost.slack) lost.slack = slack;
+            if (locked) rest_until(t_start);
+            t_plan = t_start;
             elrs_wait_until(t_start); j.late = (int)(esp_timer_get_time() - t_start); if (locked && j.late > lost.begin) lost.begin = j.late;
         }
 #ifdef ELRS_TUNE_FAST
@@ -1051,6 +1057,8 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
         if (split_mode) {
             if (j.locked) {
                 if (combo.active && !held && reply_late && rp->hz == 250) { reply_now = true; combo_slot(t_ref, n_ref, idx_ref); reply_now = false; }
+                const bool rest = rp->hz == 250 && (!ctx.on || reply_late);           // until the next recording. Not at 500 Hz: too little time, and a reply may come first
+                if (rest && !two) rx_rest();
                 const int64_t pa = esp_timer_get_time(); xQueueReceive(dual_free, &b, portMAX_DELAY);
                 const int64_t pb = esp_timer_get_time(); prof[1] += pb - pa; profn[0]++;
                 if (pb - pa > 300) lost_why = LOST_WAIT;
@@ -1064,8 +1072,10 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                         j.gap = (float)(acq_cycle - began) * (13.f / 128 / 15);      // 240 MHz -> 16 MS/s -> 1.625 MS/s
                         fir_prepare((uint32_t *)ELRS_SAMPLES, n); j.ny2 = fir_run((const uint32_t *)ELRS_SAMPLES, n, (float *)chbuf[b] + 2 * j.ny, TWO_MAX - j.ny); two_count++;
                     }
-                    j.latency = adc - t0; j.rssi = (int16_t)phy_get_rssi(); j.snr_q4 = j.rssi * 4 - (int16_t)phy_get_noise_floor(); if (j.snr_q4 > 127) j.snr_q4 = 127;      // slow, not between the parts
+                    j.latency = adc - t0; if (rest) rx_rest();
                 }
+                const int db = rest_measure(chbuf[b], j.ny, combo.rx.denom && !(j.n_slot & (combo.rx.denom - 1)), (int)(t0 - t_plan));
+                j.rssi = level_rssi(db); j.snr_q4 = level_snr_q4(db);
                 w_acq += esp_timer_get_time() - t0; prof[2] += esp_timer_get_time() - pb;
                 caps++;
                 xQueueSend(dual_jobs, &j, portMAX_DELAY);
