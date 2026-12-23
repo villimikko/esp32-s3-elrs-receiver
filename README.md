@@ -207,6 +207,13 @@ arduino-cli upload  -b esp8266:esp8266:generic:xtal=160,eesz=4M,ip=lm2f -p /dev/
 positions, `BIND -` forgets the binding. `TXON` before `RUN` turns telemetry replies on for that one run (at most 60 seconds). The sampling speed depends on the compiled loop, so `RUN` checks it first and
 reports an error if it is off.
 
+## Serial port and settings (ESP32-S3)
+
+Like an ordinary receiver, on the XIAO's pads D6 (out) and D7 (in): `TXSER 0` CRSF, 1 inverted CRSF, 2 SBUS, 3 inverted SBUS, 4 SUMD,
+5 DJI RS Pro, 7 MAVLink, 8 DisplayPort, 9 GPS receiver in, `TXSER -1` off (as delivered). Telemetry that comes in goes to the radio.
+The same settings, servo outputs, team race and binding are in the radio's ELRS script under the other devices, once replies are on (`TXON`).
+BOOT button: 1 to 4 s bind mode, longer: Wi-Fi page for the binding phrase. Not yet tried with a flight controller or a real bind packet.
+
 ## Safety and law
 
 - **Transmitting (`TXON`) is your responsibility.** Raw IQ playback is outside the radio's documented operating modes;
