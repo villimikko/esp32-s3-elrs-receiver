@@ -33,9 +33,9 @@ static bool slow_prepare(const uint8_t pkt[8], int32_t slot) {
     const int taper=rp->sf==5 ? 40 : SLOW_TAPER;
     for (int k=0; k<taper; k++) clean_win[k]=lrintf(256*(.5f-.5f*cosf((float)M_PI*(k+.5f)/taper)));
     // The circle table takes 0.6 ms and is the same every time: make it again only if its settings or its contents have changed.
-    static uint32_t turn_sum; static int turn_of[6]; const int of[6]={clean_amp,tune.mi,tune.mq,tune.di,tune.dq,rp->slow}; uint32_t *const tab=WAVE_TAB;
+    static uint32_t turn_sum; static int turn_of[7]; const int of[7]={clean_amp,tune.mi,tune.mq,tune.di,tune.dq,rp->slow,elrs_mirror}; uint32_t *const tab=WAVE_TAB;
     if (!turn_sum || memcmp(of,turn_of,sizeof of) || turn_check(tab)!=turn_sum) {
-        wave_turn(tab,clean_amp,tune.mi*1e-4f,tune.mq*1e-4f,tune.di*.01f,tune.dq*.01f); turn_sum=turn_check(tab); memcpy(turn_of,of,sizeof of); turn_made++;
+        wave_turn(tab,clean_amp,tune.mi*1e-4f,tune.mq*1e-4f,tune.di*.01f,tune.dq*.01f,elrs_mirror && rp->slow!=2); turn_sum=turn_check(tab); memcpy(turn_of,of,sizeof of); turn_made++;
     }
     if (rp->slow==2) {
         if (!flrc_key_ok) return false;

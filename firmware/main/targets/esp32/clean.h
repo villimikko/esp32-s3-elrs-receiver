@@ -14,7 +14,7 @@ static void prep_chirps(void) {
     const float a=clean_amp, mi=tune.mi*1e-4f, mq=tune.mq*1e-4f, di=tune.di*.01f, dq=tune.dq*.01f;
     for (unsigned n=0; n<CLEAN_RING; ++n) {
         float t=(n*13u%period)/(float)period;
-        float ph=2*(float)M_PI*(1<<(rp->sf-1))*(t*t-t), c=a*cosf(ph), s=a*sinf(ph);
+        float ph=2*(float)M_PI*(1<<(rp->sf-1))*(t*t-t), c=a*cosf(ph), s=(elrs_mirror ? -a : a)*sinf(ph);
         // x = s + m*conj(s) + d
         int i=lrintf(c+mi*c+mq*s+di), q=lrintf(s+mq*c-mi*s+dq);
         if (i>511) i=511;

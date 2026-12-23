@@ -518,6 +518,7 @@ static void dual_worker(void *arg) {
         if (j.buf < 0) break;
         if (j.slow) {                   // arrives when the recording starts: filter along, then take the times and levels core 0 noted
             const int ny = stream_filter(&stream_c[j.buf]);
+            if (elrs_mirror && rp->slow != 2) elrs_mirror16(STREAM_Q, ny);
             if (!ny) { int b = 1; if (!j.pipe) xQueueSend(dual_free, &b, portMAX_DELAY); b = j.buf; xQueueSend(dual_free, &b, portMAX_DELAY); continue; }
             j.ny = ny; j.t0 = stream_c[j.buf].t0; j.rssi = stream_c[j.buf].rssi; j.snr_q4 = stream_c[j.buf].snr_q4; j.late = stream_c[j.buf].late; j.latency = 0;
         }
@@ -622,6 +623,7 @@ static void dual_worker(void *arg) {
                 /* SIMD fork: int16 channel buffer, int16 SIMD FFT search */
                 const int16_t *const qch = j.whole ? (const int16_t *)WHOLE_Q : (const int16_t *)ELRS_Q16CH_ADDR;
                 int nyc = j.whole ? whole_finish() : j.split ? elrs_lora_stage23_auto((const int16_t *)chbuf[j.buf], j.ny, (int16_t *)ELRS_Q16CH_ADDR, chwork) : 0;
+                if (elrs_mirror && j.split && !j.whole) elrs_mirror16((int16_t *)ELRS_Q16CH_ADDR, nyc);
                 if (j.split && !j.whole) { int fb = j.buf; xQueueSend(dual_free, &fb, 0); j.buf = -2; }
                 clean_ny = nyc;
                 if (j.split) clean_disturb(j.whole ? WHOLE_Q : (int16_t *)ELRS_Q16CH_ADDR, nyc);
@@ -955,6 +957,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
     fhss_build(((uint32_t)u2 << 24) | ((uint32_t)u3 << 16) | ((uint32_t)u4 << 8) | (uint8_t)(u5 ^ 4));
     memset((void *)&dual, 0, sizeof dual);
     portMUX_INITIALIZE(&dual.mux);
+    elrs_mirror = !(u5 & 1); if (combo.active) prep_chirps();
     dual.u5 = u5; dual.crc_hi = ((((unsigned)u4 << 8) | u5) ^ 0x0400u) >> 8 & 0x3F;
     dual.base = ((((unsigned)u4 << 8) | u5) ^ 0x0400u) & 0x3FFF;
     dual.base16 = (((unsigned)u4 << 8) | u5) ^ 0x0400u;

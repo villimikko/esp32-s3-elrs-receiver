@@ -10,8 +10,9 @@
 #endif
 enum { WAVE_TURN = 512, WAVE_CODES = 72, WAVE_DOWN = -1, WAVE_QUARTER = -2, FLRC_LEAD_BITS = 25,      // the SX1280 sends 36; more does not fit in one SRAM bank
         FLRC_AIR_BITS = FLRC_LEAD_BITS + 241 };
-static void wave_turn(uint32_t *tab, float a, float mi, float mq, float di, float dq) {       // mi, mq, di, dq: correction of the mixer's errors
-    const float wc = cosf(6.2831853f / WAVE_TURN), ws = sinf(6.2831853f / WAVE_TURN); float c = a * cosf(3.14159265f / WAVE_TURN), s = a * sinf(3.14159265f / WAVE_TURN);
+// mi, mq, di, dq: correction of the mixer's errors; mirror: turn the other way
+static void wave_turn(uint32_t *tab, float a, float mi, float mq, float di, float dq, bool mirror) {
+    const float wc = cosf(6.2831853f / WAVE_TURN), ws = (mirror ? -1 : 1) * sinf(6.2831853f / WAVE_TURN); float c = a * cosf(3.14159265f / WAVE_TURN), s = (mirror ? -a : a) * sinf(3.14159265f / WAVE_TURN);
     for (int k = 0; k < WAVE_TURN; k++) {
         int i = lrintf(c + mi * c + mq * s + di), q = lrintf(s + mq * c - mi * s + dq);
         i = i > 511 ? 511 : i < -511 ? -511 : i; q = q > 511 ? 511 : q < -511 ? -511 : q; tab[k] = (i & 1023u) | (q & 1023u) << 10;

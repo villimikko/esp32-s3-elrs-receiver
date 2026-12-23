@@ -63,6 +63,10 @@ int elrs_lora_retime(float chan_offset_hz, const elrs_lora_cfg_t *cfg, int t_fix
 // run the timed search/demod on that buffer on another core. elrs_lora_core_id: optional hook returning the
 // current core (0/1) so each core uses its own FFT scratch.
 int elrs_lora_ch_bytes(void);
+// ELRS mirrors its LoRa signal (inverted I/Q) for about half of all binding phrases: those with an odd last UID byte. This decoder was made for
+// that kind. For the others set elrs_mirror: every filtered channel is then mirrored before decoding. FLRC is never mirrored.
+extern bool elrs_mirror;
+void elrs_mirror16(int16_t *iq, int n);      // Q -> -Q
 int elrs_lora_channelise(const int8_t *iq, int n, float chan_offset_hz, bool inverted_iq, void *dst);
 // Two-part filter for balancing cores: stage 1 (mix, /4) to int16 I/Q pairs (n/4 + 1 pairs max), then stages 2+3
 // into a channel buffer. stage1 + stage23 matches elrs_lora_channelise() up to int16 rounding.

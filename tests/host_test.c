@@ -51,21 +51,23 @@ static int send_lora(const uint8_t *p, int sf, int bytes, int play, int *start) 
     }
     return lead + quarters * (640 << sf) / 52 + 4000;
 }
-static void test_lora(void) {
+static void test_lora(bool mirror) {
     static const struct { int sf, bytes, play; const char *name; } mode[] = {
         {5, 13, 800, "333 Hz Full (SF5, 13 bytes)"}, {7, 8, 4400, "150 Hz (SF7, 8 bytes)"},
         {7, 13, 4400, "100 Hz Full (SF7, 13 bytes)"}, {8, 8, 9600, "50 Hz (SF8, 8 bytes)"},
     };
+    wave_turn(table, 32, 0, 0, 0, 0, mirror);
     for (unsigned m = 0; m < sizeof mode / sizeof *mode; m++) {
         const int sf = mode[m].sf, bytes = mode[m].bytes; const slow_fmt_t format = {sf, 8, bytes}; int good = 0, wrong = 0;
         wave_chirp(wave, wave_period(sf) + 4, sf, table);
         for (int k = 0; k < LORA_TRIES; k++) {
             uint8_t p[13]; int start; for (int i = 0; i < 13; i++) p[i] = (uint8_t)rand();
             const int n = receive(send_lora(p, sf, bytes, mode[m].play, &start), -150e3, 150);
+            if (mirror) for (int i = 0; i < n; i++) rx[2 * i + 1] = (int16_t)-rx[2 * i + 1];      // as elrs_mirror16() does
             slow_out_t o; const int first = (int)(start / 40. * 1.625) + 9 * (2 << sf) / 4;       // first symbol after the 2.25 down-chirps
             if (slow_decode(rx, n, &format, first + 3, 24, &o)) { if (memcmp(o.p, p, (size_t)bytes)) wrong++; else good++; }
         }
-        char s[120]; snprintf(s, sizeof s, "%s: %d of %d packets, %d wrong", mode[m].name, good, LORA_TRIES, wrong); check(good == LORA_TRIES, s);
+        char s[120]; snprintf(s, sizeof s, "%s%s: %d of %d packets, %d wrong", mode[m].name, mirror ? ", mirrored" : "", good, LORA_TRIES, wrong); check(good == LORA_TRIES, s);
     }
 }
 static void test_flrc(void) {
@@ -114,7 +116,7 @@ static void test_telemetry(void) {
     check(ok, "telemetry: frames of every length arrive complete");
 }
 int main(void) {
-    srand(3); wave_turn(table, 32, 0, 0, 0, 0);
-    test_telemetry(); test_checksum(); test_lora(); test_flrc();
+    srand(3); wave_turn(table, 32, 0, 0, 0, 0, false);
+    test_telemetry(); test_checksum(); test_lora(true); test_lora(false); test_flrc();
     printf(failed ? "%d FAILED\n" : "all passed\n", failed); return failed != 0;
 }

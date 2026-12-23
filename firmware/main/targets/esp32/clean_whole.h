@@ -19,6 +19,7 @@ static int IRAM_ATTR whole_find(const uint32_t *p, bool marked_first) {       //
 static elrs_vec23_t whole_f; static int whole_first, whole_end;      // second half, still to be filtered by core 1
 static int whole_finish(void) {                                     // core 1
     while (elrs_vec_stage23_part(&whole_f,WHOLE_S1,whole_first,whole_end,WHOLE_Q,WHOLE_MAXQ)) {}
+    if (elrs_mirror) elrs_mirror16(WHOLE_Q,whole_f.out);
     return whole_f.out;
 }
 // Always inlined into the main loop, in flash: tested that way, and IRAM has no room for it.

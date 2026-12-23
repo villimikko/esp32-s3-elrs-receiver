@@ -18,6 +18,8 @@
 #endif
 
 typedef struct { float r, i; } cf;
+bool elrs_mirror;
+void elrs_mirror16(int16_t *iq, int n) { for (int k = 1; k < 2 * n; k += 2) iq[k] = (int16_t)(iq[k] == -32768 ? 32767 : -iq[k]); }
 
 uint32_t (*elrs_lora_now_us)(void) = 0;
 int elrs_prof_mode;          /* profiling (float DDC): 1 = stop after stage 1, 2 = read+mix only */
@@ -543,11 +545,13 @@ static HOT int stage23(const int16_t *s1v, int m1, cf *dst) {
 }
 static int channelise_to(const int8_t *iq, int n, float off_hz, bool inv, cf *dst) { return channelise_src(iq, NULL, n, off_hz, inv, dst); }
 static int channelise(const int8_t *iq, int n, float off_hz, bool inv) { return channelise_to(iq, n, off_hz, inv, ch_buf); }
+static void mirror_ch(int n) { for (int k = 0; k < n; k++) ch_buf[k].i = -ch_buf[k].i; }
 
 #else  /* ELRS_FIXED: integer DDC and FFT for cores without an FPU (ESP32-C3/C6/C5) */
 
 typedef struct { int16_t r, i; } cq;
 static cq *ch_q;   /* heap, see sin_lut */
+static void mirror_ch(int n) { elrs_mirror16((int16_t *)ch_q, n); }
 static int32_t fq_r[128], fq_i[128];
 static int16_t rq_r[128], rq_i[128];       // Q14 upchirp reference (downchirp = conjugate)
 static int16_t twq_r[64], twq_i[64];       // Q14 twiddles
@@ -902,6 +906,7 @@ int elrs_lora_decode_channel(const int8_t *iq, int n, float off, const elrs_lora
     int sf = cfg->sf, M = 1 << sf, N = 2 * M;
     make_refs(sf);
     int ny = channelise(iq, n, off, cfg->inverted_iq);
+    if (elrs_mirror) mirror_ch(ny);
     uint32_t t1 = now_us();
 
     // Coarse grid: step N/4. An SFD is only useful if the systematic planes (4*2*nbytes bits)
@@ -1155,6 +1160,7 @@ int elrs_lora_decode_timed(const int8_t *iq, int n, float off, const elrs_lora_c
     uint32_t t0 = now_us();
     make_refs(cfg->sf);
     int ny = timed_ny = channelise(iq, n, off, cfg->inverted_iq);
+    if (elrs_mirror) mirror_ch(ny);
     uint32_t t1 = now_us();
     int r = timed_search(ch_buf, ny, off, cfg, t_fix, win, out);
     uint32_t t2 = now_us();
