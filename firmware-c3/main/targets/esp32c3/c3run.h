@@ -143,7 +143,8 @@ static void run_packet(const lora_pkt_t *o, bool repaired) {
         return;
     }
     if ((o->p[0] & 3) == 2) R.next = 0;
-    if (!repaired) c3_record(o->p, p->n, p->idx);
+    // signal strength from every fourth packet: it takes 70 us, and at 500 Hz there is no time to waste
+    if (!repaired) { if ((p->n & 3) && H.rc_count) record_frame(&H, o->p, p->n, esp_timer_get_time(), (unsigned)c3_seed, c3_u4, c3_u5, p->idx, H.rssi, H.snr_q4, 0); else c3_record(o->p, p->n, p->idx); }
     if ((o->p[0] & 3) == 2 && H.sync_slot == p->n) R.hybrid = o->p[4] & 1;
     const bool counts = gate_packet(&R.gate, p->n, repaired, o->p);
     if (!counts || !H.matched || ((H.model ^ elrs_model) & 63)) return;

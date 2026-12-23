@@ -3,7 +3,7 @@
 // Starts at power-on if a binding is stored. RUN [seconds] | STOP. While it runs these are answered at once: RUN? | TXSERCH? (channels) | TXSER?, and for tests
 // RUNGAP ms [1] (hear nothing for so long; 1: as if the transmitter had also been restarted) and RUNHANG (tests the watchdog; RUNAUTO tests the start). Any other line stops it and is
 // then carried out; a bound board goes on by itself when no command has come for 10 s, except after STOP.
-// Serial output, off until TXSER sets it (stored): TXSER 0 CRSF 420000 baud | 2 SBUS | -1 off, numbers as on the S3. TXSERLOOP 1: test, the UART hears itself.
+// Serial output, off until TXSER sets it (stored): TXSER 0 CRSF 420000 baud | 2 SBUS | -1 off, numbers as on the S3. TXSERLOOP 1: test, the UART hears itself (SBUS then not inverted: the chip's loop cannot do that).
 #pragma once
 #include "driver/uart.h"
 #include "hal/uart_ll.h"
@@ -20,7 +20,7 @@ static void ser_configure(void) {
     const bool sbus = S.proto == SER_SBUS; const uart_config_t c = {.baud_rate = sbus ? 100000 : 420000, .data_bits = UART_DATA_8_BITS, .parity = sbus ? UART_PARITY_EVEN : UART_PARITY_DISABLE,
         .stop_bits = sbus ? UART_STOP_BITS_2 : UART_STOP_BITS_1, .source_clk = UART_SCLK_DEFAULT};
     if (uart_param_config(UART_NUM_1, &c) != ESP_OK) return;       // no driver: the hardware's own 128 bytes are enough
-    uart_set_line_inverse(UART_NUM_1, sbus ? UART_SIGNAL_TXD_INV | UART_SIGNAL_RXD_INV : 0); uart_set_loop_back(UART_NUM_1, S.loop);
+    uart_set_line_inverse(UART_NUM_1, sbus && !S.loop ? UART_SIGNAL_TXD_INV : 0); uart_set_loop_back(UART_NUM_1, S.loop);
     if (uart_set_pin(UART_NUM_1, SER_PIN, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE) != ESP_OK) return;
     uart_ll_txfifo_rst(SER_HW); uart_ll_rxfifo_rst(SER_HW); S.sent = S.got = S.sent_sum = S.got_sum = S.crc_ok = 0; S.in_n = 0; S.open = true;
 }
@@ -40,11 +40,11 @@ static void ser_hear(void) {                                       // loop test:
     }
 }
 // CRSF: channels with every packet that counts, none when packets stop, that is its failsafe; link quality 10 times a second, 0 % without a link.
-// SBUS: every 9 ms until the failsafe, then nothing. Before the first packet that counts nothing at all.
+// SBUS: every 8 ms until the failsafe, then nothing. Before the first packet that counts nothing at all.
 static void ser_run(uint32_t now) {
     if (!S.open || !R.sticks) return;
     uint8_t f[32];
-    if (S.proto == SER_SBUS) { if (R.ok && now - S.rc_ms >= 9) { S.rc_ms = now; ser_put(f, frame_sbus(R.chan, !R.fresh, f)); R.fresh = false; } }
+    if (S.proto == SER_SBUS) { if (R.ok && now - S.rc_ms >= 7) { S.rc_ms = now; ser_put(f, frame_sbus(R.chan, !R.fresh, f)); R.fresh = false; } }
     else {
         if (R.fresh) { R.fresh = false; ser_put(f, frame_channels(R.chan, &R.link, f)); }
         else if (now - S.link_ms >= 100) { S.link_ms = now; link_info_t l = R.link; if (!R.ok) l.lq = 0; ser_put(f, frame_link(&l, f)); }
