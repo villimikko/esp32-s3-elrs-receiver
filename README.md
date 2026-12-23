@@ -13,7 +13,7 @@ to F1000, LoRa and FLRC; the other chips at 250 Hz, some also at 500 Hz.
 >   heatsink). The sensor inside the chip settled at 92 °C like that, and at 64 °C with a small heatsink and without the camera board. **Use a
 >   heatsink and do not leave it running unattended.** `TXHEAT?` shows the chip temperature. It may damage the board.
 > - **Output power, spectrum and unwanted emissions have not been measured.** You are responsible for following your local radio rules.
->   Transmitting is off until you send `TXON`.
+>   **The ESP32-S3 version transmits telemetry replies by itself** as soon as it hears your transmitter (`TXAUTO 0` turns that off for good). On the other chips transmitting is off until you send `TXON`.
 > - **Not for flying**, and not for anything else that can hurt someone or break something when the link fails.
 
 | Control packets/s from a stock RadioMaster Boxer | 250 Hz (234 sent) | 500 Hz (469 sent) | Telemetry |
@@ -142,7 +142,7 @@ The lowest half second was 214 packets/s and the longest time without a confirma
    finishes, de-chirps and decodes. The filters use the S3's PIE vector instructions.
 4. **Decode.** ELRS uses Semtech's long interleaver with an (8,4) code. Every symbol becomes soft bits; if the CRC
    still fails, the least certain nibbles are retried. A result must pass the 14-bit CRC and give plausible stick values.
-5. **Reply** (after `TXON`). At 250 Hz the packet before a reply is recorded first and decoded after it, so no uplink packet is lost. The S3 replies only if
+5. **Reply.** At 250 Hz the packet before a reply is recorded first and decoded after it, so no uplink packet is lost. The S3 replies only if
    the PLL reports that it is in range. In the telemetry slot the S3 plays LoRa chirps from SRAM through the Wi-Fi transmitter's
    DAC on the right hop channel. It sends link statistics and a placeholder battery value, see the [demo note](#demo-note).
 6. **The other modes** (S3). Core 0 filters the samples while they arrive and core 1 decodes along; at the faster rates the next packet is recorded
@@ -167,7 +167,7 @@ idf.py -C firmware -p /dev/ttyACM0 flash
 
 - **Bind** on the USB serial port: `BIND <your binding phrase>`, then reset the board. `BIND -` clears it. (The Wi-Fi
   setup page of ESP-SDR does not fit in RAM next to the capture buffers in this build.)
-- It starts receiving at every boot, **with transmit off**. `TXON` turns telemetry replies on until the next reset.
+- It starts receiving at every boot and **answers your transmitter by itself**. `TXOFF` stops the replies until the next reset, `TXAUTO 0` for good.
 - Status: `TXN?` (packets, replies and acknowledgements), `TXACQ?` (lock), `TXHEAT?` (chip temperature).
 - `TXRATE n` stays at one mode, `TXRATE 0` searches again. n is the ExpressLRS number: 21 = 50 Hz, 23 = 100 Hz Full, 24 = 150 Hz, 27 = 250 Hz,
   28 = 333 Hz Full, 29 = 500 Hz, 30 = D250, 31 = D500, 32 = F500, 33 = F1000.
@@ -211,7 +211,7 @@ reports an error if it is off.
 
 Like an ordinary receiver, on the XIAO's pads D6 (out) and D7 (in): `TXSER 0` CRSF, 1 inverted CRSF, 2 SBUS, 3 inverted SBUS, 4 SUMD,
 5 DJI RS Pro, 6 HoTT sensors (one wire on D6), 7 MAVLink, 8 DisplayPort, 9 GPS receiver in, `TXSER -1` off (as delivered). Telemetry that comes in goes to the radio.
-The same settings, servo outputs, team race and binding are in the radio's ELRS script under the other devices, once replies are on (`TXON`).
+The same settings, servo outputs, team race and binding are in the radio's ELRS script under the other devices, because replies are on from power-on (`TXOFF` stops them until the restart, `TXAUTO 0` for good).
 If no transmitter is heard for 60 seconds after power-on (as ELRS does), the Wi-Fi page opens by itself (`TXSERWIFI seconds`, 0: never); not after a link has been there.
 BOOT button: 1 to 4 s bind mode, longer: Wi-Fi page for the binding phrase and, with `partitions_ota.csv`, program updates (untested). Not yet tried with a flight controller or a real bind packet.
 

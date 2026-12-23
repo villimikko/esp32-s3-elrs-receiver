@@ -135,7 +135,7 @@ static void ser_button_led(uint32_t now) {
 }
 // As on an ordinary receiver: nothing heard from the transmitter since power-on for wifi_after seconds: Wi-Fi page. Never after a link has been there (a loss
 // while driving), nor in bind mode, nor once somebody has given commands over USB. The page closes after 5 minutes and the receiver listens again.
-static uint16_t wifi_after=60; static bool usb_used, wifi_test;       // wifi_after 0: off
+static uint8_t tx_auto=1; static uint16_t wifi_after=60; static bool usb_used, wifi_test;       // wifi_after 0: off
 static void ser_auto_wifi(uint32_t now) {
     static bool heard; static uint32_t from; if (!from) from=now|1;
     if (out_seen || combo.rx.match_count) heard=true;
@@ -172,7 +172,7 @@ static void ser_run(void *arg) {
     }
 }
 static void ser_start(void) {
-    nvs_handle_t h; if (nvs_open("elrs",NVS_READONLY,&h)==ESP_OK) { nvs_get_u8(h,"ser",&ser_proto); nvs_get_u8(h,"serfs",&ser_last_pos); nvs_get_u16(h,"wifiafter",&wifi_after); nvs_get_u8(h,"teamch",&team_ch); nvs_get_u8(h,"teampos",&team_pos); nvs_get_u8(h,"bindst",&bind_store); if (team_ch>15) team_ch=5; nvs_get_u8(h,"mavsrc",&ser_source); nvs_get_u8(h,"mavdst",&ser_target); nvs_get_u32(h,"serbaud",&ser_baud); nvs_close(h); }
+    nvs_handle_t h; if (nvs_open("elrs",NVS_READONLY,&h)==ESP_OK) { nvs_get_u8(h,"ser",&ser_proto); nvs_get_u8(h,"serfs",&ser_last_pos); nvs_get_u8(h,"txauto",&tx_auto); nvs_get_u16(h,"wifiafter",&wifi_after); nvs_get_u8(h,"teamch",&team_ch); nvs_get_u8(h,"teampos",&team_pos); nvs_get_u8(h,"bindst",&bind_store); if (team_ch>15) team_ch=5; nvs_get_u8(h,"mavsrc",&ser_source); nvs_get_u8(h,"mavdst",&ser_target); nvs_get_u32(h,"serbaud",&ser_baud); nvs_close(h); }
     ser_again=true; if (!ser_task) xTaskCreatePinnedToCore(ser_run,"serial",3584,NULL,3,&ser_task,1);
 }
 static bool cfg_u8(const char *key, uint8_t v) { nvs_handle_t h; if (nvs_open("elrs",NVS_READWRITE,&h)!=ESP_OK) return false; const bool ok=nvs_set_u8(h,key,v)==ESP_OK && nvs_commit(h)==ESP_OK; nvs_close(h); return ok; }

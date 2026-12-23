@@ -69,6 +69,9 @@ static void combo_link_start(void) {
     prep_chirps();
     combo.active=true; combo.u4=u[4]; combo.rf=true;
     combo.deadline=0x7fffffffffffffffLL;
+#if CONFIG_IDF_TARGET_ESP32S3
+    if (tx_auto && !bind_run) { tune.on=1; combo.last_ack_time=esp_timer_get_time(); }       // replies from power-on, as an ordinary receiver: only in the telemetry slots of our own transmitter
+#endif
     elrs_req_ring=false;
     elrs_req_hop=true;
     unsigned uid=((unsigned)u[2]<<24)|((unsigned)u[3]<<16)|((unsigned)u[4]<<8)|u[5];
