@@ -156,7 +156,7 @@ static bool slow_decode(const int16_t *q, int ny, const slow_fmt_t *f, int t_fix
             const int a = t + u * N; if (a < t_fix - win || a > t_fix + win) continue;
             float x, y; const int j = slow_sym(q, ny, a, sf, true, &x), k = slow_sym(q, ny, a + N, sf, true, &y), d = (j - k) & (M - 1);
             const float v = j < 0 || k < 0 ? 0 : (x < y ? x : y) * (d < 2 || d == M - 1 ? 3 : 1);
-            if (v > pb) { pb = v; go = u; }
+            if (v > 1.5f * pb) { pb = v; go = u; }      // the first data symbol may equal the fixed ones by chance: the earlier pair is right
         }
         t += go * N;
     }

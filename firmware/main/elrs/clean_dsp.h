@@ -120,7 +120,7 @@ int elrs_lora_stage1_auto(const uint32_t *words, int n, int16_t *dst) {
     return m;
 }
 // Compare the vector filter with the plain one on fixed noise, once, before the link starts. (On live packets the result depended on
-// timing: a start at 500 Hz could fail it and leave the slow filter on.) Normal here: 81 per mille, the plain filter has more taps.
+// timing: a start at 500 Hz could fail it and leave the slow filter on.) Normal here: 246 per mille, the plain filter has more taps.
 void elrs_vec_stage23_check(int16_t *s1, int16_t *dst, void *fscratch) {
     enum { M = 1200 };
     uint32_t r = 0x12345678u; float es = 0, ss = 0;
@@ -133,24 +133,24 @@ void elrs_vec_stage23_check(int16_t *s1, int16_t *dst, void *fscratch) {
     elrs_vec_s23_permille = nf != ny || nf < 100 ? 1000 : (int)(1000 * sqrtf(es / (ss + 1)));
 }
 int elrs_lora_stage23_auto(const int16_t *s1, int m, int16_t *dst, void *fscratch) {
-    if (!elrs_vec_ddc || elrs_vec_s23_permille > 150 || elrs_vec_s23_permille < 0) return elrs_lora_stage23_q16(s1, m, dst, fscratch);
+    if (!elrs_vec_ddc || elrs_vec_s23_permille > 300 || elrs_vec_s23_permille < 0) return elrs_lora_stage23_q16(s1, m, dst, fscratch);
     return elrs_vec_stage23(s1, m, dst);
 }
 
-// Whole packet, 22 symbols: turn the symbol spectra into soft bits (each symbol scaled by its own energy, so a burst counts little),
+// Whole packet (250 Hz: 22 symbols, 500 Hz: 20): turn the symbol spectra into soft bits (each symbol scaled by its own energy, so a burst counts little),
 // add up the 8 bits of every (8,4) codeword and take the best of its 16 candidates. out: timing and reference from the timed search.
 int elrs_list = 1, elrs_list_ref_ok, elrs_list_dmax = 100; uint16_t elrs_list_ref[4];
 unsigned elrs_list_tries, elrs_list_ok, elrs_list_implaus, elrs_list_shadow_n, elrs_list_shadow_hit;
 int elrs_lora_soft_fix(const int16_t *ch, int ny, const elrs_lora_cfg_t *cfg, uint16_t expect, elrs_lora_decode_t *out) {
     static const uint8_t cw[16] = {0x00, 0xd1, 0x72, 0xa3, 0xb4, 0x65, 0xc6, 0x17, 0xe8, 0x39, 0x9a, 0x4b, 0x5c, 0x8d, 0x2e, 0xff};
     float soft[8][16]; memset(soft, 0, sizeof soft);
-    const int used = soft_n;                                  // spectra kept by the timed search, 64 bins per symbol
+    const int used = soft_n, sf = cfg->sf, cr = cfg->cr, M = 1 << sf, total = 16 * cr;      // spectra kept by the timed search, 64 words per symbol
     for (int j = 0; j < used; j++) {
         const int32_t *p = soft_store + 64 * j; int32_t v[64]; float sum = 0;
-        for (int g = 0; g < 64; g++) { int z = g ^ (g >> 1); z ^= z >> 2; z ^= z >> 4; v[g] = p[(z + out->kfix) & 63]; }       // by transmitted bits
-        for (int k = 0; k < 64; k += 2) sum += (float)v[k] + (float)v[k + 1];
+        for (int g = 0; g < M; g++) { int z = g ^ (g >> 1); z ^= z >> 2; z ^= z >> 4; v[g] = p[(z + out->kfix) & (M - 1)]; }       // by transmitted bits
+        for (int k = 0; k < M; k += 2) sum += (float)v[k] + (float)v[k + 1];
         const float s = 1.0f / sqrtf(sum + 1.0f);
-        for (int b = 0, n = 64; b < 6; b++, n >>= 1) {        // strongest bin with this bit 0 and 1, then merge the pairs for the next bit
+        for (int b = 0, n = M; b < sf; b++, n >>= 1) {        // strongest bin with this bit 0 and 1, then merge the pairs for the next bit
             int32_t m0 = 0, m1 = 0;
             for (int k = 0; k < n; k += 2) {
                 const int32_t x = v[k], y = v[k + 1];
@@ -158,7 +158,7 @@ int elrs_lora_soft_fix(const int16_t *ch, int ny, const elrs_lora_cfg_t *cfg, ui
                 if (y > m1) m1 = y;
                 v[k / 2] = x > y ? x : y;
             }
-            int t = 6 * j + b; if (t >= 128) t -= 127;
+            int t = sf * j + b; if (t >= total) t -= total - 1;
             soft[t / 16][t % 16] += (sqrtf((float)m1) - sqrtf((float)m0)) * s;
         }
     }
@@ -167,7 +167,7 @@ int elrs_lora_soft_fix(const int16_t *ch, int ny, const elrs_lora_cfg_t *cfg, ui
     for (int k = 0; k < 16; k++) {
         float best = -1e9f, sec = -1e9f; nib2[k] = 0;
         for (int c = 0; c < 16; c++) {
-            float m = 0; for (int i = 0; i < 8; i++) m += cw[c] >> i & 1 ? soft[i][k] : -soft[i][k];
+            float m = 0; for (int i = 0; i < cr; i++) m += cw[c] >> i & 1 ? soft[i][k] : -soft[i][k];
             if (m > best) { sec = best; nib2[k] = nib[k]; best = m; nib[k] = (uint8_t)c; }
             else if (m > sec) { sec = m; nib2[k] = (uint8_t)c; }
         }

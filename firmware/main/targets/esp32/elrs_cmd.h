@@ -470,6 +470,7 @@ static int flrc_text(char *h, int n) {
 }
 // Locking on without a SYNC packet. Its channel is at 3 places in the hop list: valid packets and last hop per place, tries so far;
 // after the lock a trial of 32 slots.
+static int lossy16;         // share of lost packets lately, 4096 = all
 static int place_hits[3], place_hop[3], place_tries, trial, trial_ok;
 static void probe_start(int at, int hop) {
     dual.idx_ref = probe_k[at]; probe_at = at; probe_hop = hop; probe_tries = probe_hops = 0; probe_id++; probe = true; watch_n = watch_ok = 0;
@@ -607,7 +608,7 @@ static void dual_worker(void *arg) {
                 clean_ny = nyc;
                 if (j.split) clean_disturb(j.whole ? WHOLE_Q : (int16_t *)ELRS_Q16CH_ADDR, nyc);
                 clean_time(8, (int)(esp_timer_get_time()-tb));
-                soft_store = j.whole ? (int32_t *)WHOLE_SPEC : NULL; soft_n = 0;
+                soft_store = j.whole ? (int32_t *)WHOLE_SPEC : rp->sf == 5 && chwork && lossy16 > 640 ? (int32_t *)chwork : NULL; soft_n = 0;     // 500 Hz: only while packets are being lost, it takes time
                 const int tfix = R250_TFIX - (clean_exact ? (int)(j.late*SPS) : 0);
                 int nd = j.split ? elrs_lora_decode_timed_q16(qch, nyc, j.off, &cfg, tfix, R250_WIN_NARROW, d)
                                  : elrs_lora_decode_timed(iq, j.ncap, j.off, &cfg, R250_TFIX, R250_WIN_NARROW, d, NULL);
@@ -635,14 +636,14 @@ static void dual_worker(void *arg) {
                     else if (!pass && nd == 1 && clean_fix && tb - clean_plain_time < 100000) {
                         elrs_lora_decode_t f = d[0];
                         clean_fix_tries++;
-                        if (j.whole) {
+                        if (soft_store) {
                             clean_soft_tries++;
                             for (int q = 0; q < 4; q++) elrs_list_ref[q] = dual.last_ch[q];
                             elrs_list_ref_ok = dual.last_t && (int64_t)(esp_timer_get_time() - (int64_t)dual.last_t) < 100000;
                             if (elrs_lora_soft_fix(qch, nyc, &cfg, expect, &f)) { d[0] = f; got = true; clean_softs++; clean_plain_time = tb; }
                             else { clean_shadow(elrs_ota4_solve_init(f.payload), expect, 1); f = d[0]; }
                         }
-                        if (!got && !j.whole && elrs_lora_weak_fix(&cfg, expect, &f)) { d[0] = f; got = true; clean_fixed++; }
+                        if (!got && !soft_store && elrs_lora_weak_fix(&cfg, expect, &f)) { d[0] = f; got = true; clean_fixed++; }
                     }
                     if (got || pass || (j.whole && tb - clean_plain_time < 20000)) break;
 #if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
@@ -804,6 +805,7 @@ static void dual_worker(void *arg) {
             }
             portEXIT_CRITICAL(&dual.mux);
         }
+        if (j.locked) lossy16 += ((good ? 0 : 4096) - lossy16) / 16;
         if (combo.active && j.locked && !j.slow && dual.locked && j.cand == probe_id) {
             bool drop = false; const int hop = j.n_slot >> rp->hop;
             portENTER_CRITICAL(&dual.mux);

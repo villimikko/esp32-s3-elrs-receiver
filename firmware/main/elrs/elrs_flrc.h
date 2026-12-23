@@ -13,7 +13,7 @@
 #endif
 enum { FLRC_HEAD = 53, FLRC_INFO = 88, FLRC_CODE = 2 * FLRC_INFO, FLRC_MAXWIN = 700, FLRC_SPAN = 578 };       // SPAN: samples from the first known bit to the last code bit
 typedef struct { uint8_t p[11]; float t, clear, cfo; int cost; } flrc_out_t;     // t: sample of the first known bit, clear: 0-1, cfo: Hz, cost: 0 = perfect
-typedef struct { float re[2 * FLRC_MAXWIN], im[2 * FLRC_MAXWIN], mag[2 * FLRC_MAXWIN]; uint8_t back[FLRC_INFO][64]; } flrc_work_t;
+typedef struct { float re[2 * FLRC_MAXWIN], im[2 * FLRC_MAXWIN], mag[2 * FLRC_MAXWIN]; uint8_t back[FLRC_INFO + 6][64]; } flrc_work_t;
 #ifndef FLRC_WORK
 static flrc_work_t flrc_mem;
 #define FLRC_WORK (&flrc_mem)
@@ -55,8 +55,9 @@ static bool FLRC_ATTR flrc_decode(const int16_t *q, int ny, int from, int to, fl
     if (o->clear < .45f) return false;
     const float g = 1 / sqrtf(br * br + bi * bi); br *= g; bi *= g;
     // soft code bits, scaled so that a typical one is 64
-    float s[FLRC_CODE], sum = 1; const int h0 = 2 * from + at + 5 * 52;
-    for (int k = 0; k < FLRC_CODE; k++) {
+    const int steps = 2 * from + at + 5 * (52 + FLRC_CODE + 12) + 12 < 2 * ny ? FLRC_INFO + 6 : FLRC_INFO, codes = 2 * steps;       // with the 6 zero bits that end the code, if recorded
+    float s[FLRC_CODE + 12], sum = 1; const int h0 = 2 * from + at + 5 * 52;
+    for (int k = 0; k < codes; k++) {
         const int h = h0 + 5 * k, n = h >> 1; float r = 0, i = 0;
         for (int e = 0; e <= (h & 1); e++) { const int16_t *z = q + 2 * (n + e); r += (float)z[10] * z[0] + (float)z[11] * z[1]; i += (float)z[11] * z[0] - (float)z[10] * z[1]; }
         s[k] = (r * br + i * bi) * (h & 1 ? .5f : 1.f); sum += fabsf(s[k]);
@@ -75,9 +76,9 @@ static bool FLRC_ATTR flrc_decode(const int16_t *q, int ny, int from, int to, fl
         if (t == FLRC_INFO) { memcpy(o->p, d, sizeof d); o->cost = 0; return true; }
     }
     s[128] = s[130] = 0;
-    const float f = 64 * FLRC_CODE / sum; int32_t pm[2][64]; for (int k = 0; k < 64; k++) pm[0][k] = 1 << 20; pm[0][63] = 0;     // the register holds ones: "no change" bits
+    const float f = 64 * codes / sum; int32_t pm[2][64]; for (int k = 0; k < 64; k++) pm[0][k] = 1 << 20; pm[0][63] = 0;     // the register holds ones: "no change" bits
     int32_t cost = 0;
-    for (int t = 0; t < FLRC_INFO; t++) {        // u[t] = 1 ^ w[t] ^ w[t-1] goes through the same code
+    for (int t = 0; t < steps; t++) {        // u[t] = 1 ^ w[t] ^ w[t-1] goes through the same code
         int x = (int)(s[2*t] * f), y = (int)(s[2*t+1] * f); x = x > 127 ? 127 : x < -127 ? -127 : x; y = y > 127 ? 127 : y < -127 ? -127 : y;
         const int32_t c[4] = { (x > 0 ? x : 0) + (y > 0 ? y : 0), (x < 0 ? -x : 0) + (y > 0 ? y : 0), (x > 0 ? x : 0) + (y < 0 ? -y : 0), (x < 0 ? -x : 0) + (y < 0 ? -y : 0) };
         const int32_t *p = pm[t & 1]; int32_t *z = pm[~t & 1]; uint8_t *k = flrc_back[t];
@@ -86,8 +87,9 @@ static bool FLRC_ATTR flrc_decode(const int16_t *q, int ny, int from, int to, fl
             z[2*j] = a0 <= a1 ? a0 : a1; k[2*j] = a0 > a1; z[2*j+1] = b0 <= b1 ? b0 : b1; k[2*j+1] = b0 > b1;
         }
     }
-    const int32_t *p = pm[FLRC_INFO & 1]; int e = 0; for (int k = 1; k < 64; k++) if (p[k] < p[e]) e = k;
-    cost = p[e]; uint8_t u[FLRC_INFO]; for (int t = FLRC_INFO - 1; t >= 0; t--) { u[t] = e & 1; e = e >> 1 | flrc_back[t][e] << 5; }
+    const int32_t *p = pm[steps & 1]; int e = 0; for (int k = 1; k < 64; k++) if (p[k] < p[e]) e = k;
+    if (steps > FLRC_INFO) e = p[63] <= p[31] ? 63 : 31;     // zeros: "no change" again, except perhaps at the first
+    cost = p[e]; uint8_t u[FLRC_INFO + 6]; for (int t = steps - 1; t >= 0; t--) { u[t] = e & 1; e = e >> 1 | flrc_back[t][e] << 5; }
     memset(o->p, 0, sizeof o->p); int w = 0; for (int t = 0; t < FLRC_INFO; t++) { w ^= 1 ^ u[t]; o->p[t >> 3] |= (uint8_t)(w << (7 - (t & 7))); }
     o->cost = cost; return true;
 }

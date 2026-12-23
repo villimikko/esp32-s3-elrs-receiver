@@ -1028,12 +1028,13 @@ static int32_t *soft_dst;
 /* Core 1: 128-point complex dechirp with the S3's int16 complex multiply, checked against the C version at start. */
 int elrs_simd_dechirp = 1, elrs_simd_dechirp_ok = -1;
 static int16_t rq16_c[256] __attribute__((aligned(16)));
+static int sc_sh = 14;      /* dechirp shift, chosen per packet: weak signals would drown in the rounding of the FFT */
 static inline void s3_dechirp(const int16_t *src, const int16_t *ref, int16_t *dst) {
     int n = 32;
-    __asm__ volatile("ssai 14\n ee.ld.128.usar.ip q0, %0, 16\n loopnez %3, 1f\n"
+    __asm__ volatile("wsr.sar %4\n ee.ld.128.usar.ip q0, %0, 16\n loopnez %3, 1f\n"
         " ee.ld.128.usar.ip q1, %0, 16\n ee.src.q q2, q0, q1\n ee.vld.128.ip q3, %1, 16\n"
         " ee.cmul.s16 q4, q2, q3, 0\n ee.cmul.s16 q4, q2, q3, 1\n ee.vst.128.ip q4, %2, 16\n ee.orq q0, q1, q1\n1:\n"
-        : "+r"(src), "+r"(ref), "+r"(dst), "+r"(n) : : "memory");     /* GCC sets SAR again before each use */
+        : "+r"(src), "+r"(ref), "+r"(dst), "+r"(n) : "r"(sc_sh) : "memory");     /* GCC sets SAR again before each use */
 }
 static void s3_dechirp_check(const int16_t *r, const int16_t *im) {
     int16_t t[264] __attribute__((aligned(16))), o[256] __attribute__((aligned(16)));
@@ -1069,14 +1070,14 @@ static HOT int sym_sc16(const cf *y, int ny, int start, int sf, float *ratio) {
         if (rq16_sf != sf) {
             for (int n = 0; n < N; n++) { rq16_r[n] = (int16_t)lrintf(16383.0f * ref_dn[n].r); rq16_i[n] = (int16_t)lrintf(16383.0f * ref_dn[n].i); }
             rq16_sf = sf;
-            s3_dechirp_check(rq16_r, rq16_i);
+            { const int keep = sc_sh; sc_sh = 14; s3_dechirp_check(rq16_r, rq16_i); sc_sh = keep; }
         }
         const int16_t *restrict q = (const int16_t *)(const void *)y + 2 * start;
         if (N == 128 && elrs_simd_dechirp && elrs_simd_dechirp_ok == 1) { s3_dechirp(q, rq16_c, b); goto fft; }
         for (int n = 0; n < N; n++) {
             int32_t ar = q[2 * n], ai = q[2 * n + 1], br = rq16_r[n], bi = rq16_i[n];
-            b[2 * n] = (int16_t)((ar * br - ai * bi) >> 14);
-            b[2 * n + 1] = (int16_t)((ar * bi + ai * br) >> 14);
+            b[2 * n] = (int16_t)((ar * br - ai * bi) >> sc_sh);
+            b[2 * n + 1] = (int16_t)((ar * bi + ai * br) >> sc_sh);
         }
         goto fft;
     }
@@ -1334,6 +1335,8 @@ int elrs_lora_decode_timed_q16(const int16_t *ch, int ny, float off, const elrs_
                                int t_fix, int win, elrs_lora_decode_t *out) {
     mem_init(); make_refs(cfg->sf);
     tsym_q16 = 1;
+    { int sum = 0, n = 0; for (int k = 0; k < 2 * ny; k += 13, n++) { const int a = ch[k] < 0 ? -ch[k] : ch[k]; sum += a > 8000 ? 8000 : a; }      /* capped: one Wi-Fi burst must not decide */
+      const int top = 6 * (sum / (n + 1)) + 1; sc_sh = 14; while (sc_sh > 2 && top << (15 - sc_sh) < 22000) sc_sh--; }
     int r = timed_search((const cf *)(const void *)ch, ny, off, cfg, t_fix, win, out);
     tsym_q16 = 0;
     return r;

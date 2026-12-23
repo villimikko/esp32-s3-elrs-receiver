@@ -102,7 +102,7 @@ endif()
 if(IDF_TARGET STREQUAL "esp32s3" AND CONFIG_SPIRAM)   # ring build: whole-packet windows, buffers in PSRAM
     set_source_files_properties(elrs/elrs_lora.c PROPERTIES COMPILE_DEFINITIONS "ELRS_CHBUF_PSRAM=1;ELRS_MAX_CH_SAMP=3840")
 elseif(IDF_TARGET STREQUAL "esp32s3")   # little heap: channel buffer in ring bank 1 (CPU-owned in burst mode)
-    set_source_files_properties(elrs/elrs_lora.c PROPERTIES COMPILE_DEFINITIONS "ELRS_CHBUF_ADDR=0x3fcc0000u;ELRS_SC16=1;ELRS_SC16_SCALE=1024.0f;ELRS_STAGE1_SIMD_ADDR=0x3fccb000u")
+    set_source_files_properties(elrs/elrs_lora.c PROPERTIES COMPILE_DEFINITIONS "ELRS_CHBUF_ADDR=0x3fcc0000u;ELRS_SC16=1;ELRS_SC16_SCALE=2048.0f;ELRS_STAGE1_SIMD_ADDR=0x3fccb000u")
 endif()
 if((IDF_TARGET STREQUAL "esp32" OR IDF_TARGET STREQUAL "esp32c3") AND ELRS_FIXED)
     # integer-only DDC/FFT path (the decoder variant for FPU-less ESP32-C3/C6/C5)
