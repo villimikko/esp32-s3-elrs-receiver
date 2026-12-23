@@ -90,7 +90,7 @@ static void reply_begin() {                       // once per run, interrupts st
     const int m = T.mode, s = T.shift; const bool k = T.mark; memset(&T, 0, sizeof T); T.mode = m; T.shift = s; T.mark = k; T.spare = 1 << 30; memset(&H, 0, sizeof H); H.model = 255; H.sync_slot = H.rc_slot = H.last_slot = -1; rp = &elrs_rates[0];
     float eu = 0, ed = 0;                         // rounding error carried on, so the phase stays right
     for (int j = 0; j < UPD; j++) {
-        const float f = 10.4f * ((j + .5f) / UPD - .5f), xu = KC + f + eu, xd = KC - f + ed; const int ku = (int)floorf(xu + .5f), kd = (int)floorf(xd + .5f);
+        const float f = (L_mirror ? -10.4f : 10.4f) * ((j + .5f) / UPD - .5f), xu = KC + f + eu, xd = KC - f + ed; const int ku = (int)floorf(xu + .5f), kd = (int)floorf(xd + .5f);
         eu = xu - ku; ed = xd - kd; kup[j] = ku; kdn[j] = kd;
     }
     NmiTimSetFunc(wd_isr); set_txdc_pbus(0, dc, 0); dc[0] -= 9; dc[1] -= 11;       // the library's balance for gain 0 and this board's measured correction

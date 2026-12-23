@@ -51,6 +51,7 @@ static int FIR_HOT fir_run(const uint32_t *w, int n, float *dst, int max) {
         case 2: dst[0] = -r; dst[1] = -j; break;
         default: dst[0] = -j; dst[1] = r;
         }
+        if (elrs_mirror) dst[1] = -dst[1];
         dst += 2; s += fir_adv[p]; if (++p == 13) p = 0;
     }
     return out;

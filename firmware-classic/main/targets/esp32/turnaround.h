@@ -28,7 +28,7 @@ static struct { bool on; int att_min, shift; unsigned setups; int setup_us, setu
 static void prep_tones(uint32_t base) {
     float eu = 0, ed = 0;
     for (int j = 0; j < plan_upd; j++) {
-        const float f = 812.5f * ((j + .5f) / plan_upd - .5f);
+        const float f = (elrs_mirror ? -812.5f : 812.5f) * ((j + .5f) / plan_upd - .5f);
         const float xu = (2400.f + f) / 156.25f + eu, xd = (2400.f - f) / 156.25f + ed;
         const int ku = (int)floorf(xu + .5f), kd = (int)floorf(xd + .5f);
         eu = xu - ku; ed = xd - kd;

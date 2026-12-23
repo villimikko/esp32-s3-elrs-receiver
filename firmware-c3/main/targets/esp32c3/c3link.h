@@ -16,7 +16,7 @@ static void c3_uid(const uint8_t *u) {                    // hop sequence and CR
     uint32_t r = (uint32_t)u[2] << 24 | (uint32_t)u[3] << 16 | (uint32_t)u[4] << 8 | (uint8_t)(u[5] ^ 4);
     for (int i = 0; i < 240; i++) c3_seq[i] = i % 80 == 0 ? 40 : i % 80 == 40 ? 0 : i % 80;
     for (int i = 0; i < 240; i++) if (i % 80) { r = (214013u * r + 2531011u) & 0x7fffffffu; const int j = i / 80 * 80 + (int)((r >> 16) % 79) + 1; const uint8_t t = c3_seq[i]; c3_seq[i] = c3_seq[j]; c3_seq[j] = t; }
-    c3_u4 = u[4]; c3_u5 = u[5]; c3_seed = (((int)u[4] << 8 | u[5]) ^ 0x0400) & 0x3fff;
+    c3_u4 = u[4]; c3_u5 = u[5]; L_mirror = !(u[5] & 1); c3_seed = (((int)u[4] << 8 | u[5]) ^ 0x0400) & 0x3fff;
 }
 // Retune with a remembered capacitor code, as on the S3: phy_set_freq() recalibrates every time (0.6 ms). After one full tune per channel,
 // load the divider and the stored code and check that the PLL is in range; if not, and every 256th time, tune fully.
@@ -77,7 +77,7 @@ static void HOT c3_follow(int seconds, int rate, int step, bool repair) {
         F.got1++; bool locked = false;
         for (int cand = 0; cand < 240 && !locked && used < total; cand++) {
             if (c3_seq[cand] != HOME) continue;
-            int idx = cand, n = nref, miss = 0, got = 0, cur = -1, lim = 30, ws = 0, wv = 0, ncal = 0, lastcal = 0, calbad = 0, csum = 0, perf = (SLOT - c16 / 5) << 6; uint32_t tt = tref;
+            int idx = cand, n = nref, miss = 0, got = 0, cur = -1, lim = 30, ws = 0, wv = 0, ncal = 0, lastcal = 0, calbad = 0, csum = 0, perf = (SLOT - (L_mirror ? -c16 : c16) / 5) << 6; uint32_t tt = tref;
             for (;;) {
                 do { tt += perf >> 6; n++; if ((n & 3) == 0) idx = (idx + 1) % 240; F.slots += locked; if (locked && !c3_ours(n) && (int32_t)(tt + OFF - CYC()) < 6000) F.late++; } while ((int32_t)(tt + OFF - CYC()) < 6000);
                 TICK(); if (used >= total) break;

@@ -12,6 +12,9 @@
 #endif
 enum { SYM = 1280, CHIP = 20 };
 typedef struct { uint8_t p[8]; int sfd, cfo, cfo16, nsym, par_ok, par_n, fixed, init; } lora_pkt_t;      // sfd: start of the first down-chirp, units; cfo in bins
+// ELRS mirrors its LoRa signal (inverted I/Q) for the binding phrases whose last UID byte is odd. This decoder was made for that kind;
+// L_mirror turns the samples of the other kind around. Frequency offsets then come out with the opposite sign.
+static bool L_mirror;
 static const uint32_t *L_buf; static int L_n;
 static int32_t L_re[64], L_im[64]; static uint32_t L_energy; static int L_pos, L_rot;     // tone position in 1/16 bin; fractional frequency offset removed from up-chirps, 1/8 bin
 
@@ -26,6 +29,7 @@ static void HOT lora_fetch(int32_t t, bool up) {
             TAP(0) TAP(1) TAP(2) TAP(3) TAP(4) TAP(5) TAP(6) TAP(7)
 #undef TAP
             a >>= 11; b >>= 11;                         // at most about 11 bits
+            if (L_mirror) b = -b;
         }
         e += (uint32_t)(a * a + b * b) >> 6;
         const int32_t c = up ? L_UP[L_rot][k][0] : L_CH[k][0], s = up ? L_UP[L_rot][k][1] : -L_CH[k][1]; const int r = L_REV[k];

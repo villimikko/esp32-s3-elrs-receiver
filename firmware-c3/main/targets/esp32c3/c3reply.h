@@ -35,13 +35,13 @@ static bool c3_reply_init(void) {
     wave_down = w + WMAX; wave_up = w; return true;
 }
 static void c3_waves(int sf) {                                    // one up-chirp and its repeat, one down-chirp
-    static int made; if (made == sf) return;
+    static int made; const int want = L_mirror ? -sf : sf; if (made == want) return;
     const unsigned per = 640u << sf; PS = sf == 6 ? 1760 : 800; const int nup = (int)(per / 13) + 1 + (int)PS;
     for (int n = 0; n < nup; n++) {
-        const float t = (n * 13u % per) / (float)per, ph = 2 * (float)M_PI * (1 << (sf - 1)) * (t * t - t); const int i = lroundf(32 * cosf(ph)), q = lroundf(32 * sinf(ph));
+        const float t = (n * 13u % per) / (float)per, ph = 2 * (float)M_PI * (1 << (sf - 1)) * (t * t - t); const int i = lroundf(32 * cosf(ph)), q = lroundf((L_mirror ? -32 : 32) * sinf(ph));
         wave_up[n] = (i & 1023u) | (q & 1023u) << 10; if (n < (int)PS) wave_down[n] = (i & 1023u) | (-q & 1023u) << 10;
     }
-    made = sf;
+    made = want;
 }
 static void c3_reply_reset(int rate) {
     const int m = T.mode, s = T.shift; memset(&T, 0, sizeof T); T.mode = m; T.shift = s; memset(&H, 0, sizeof H); H.model = 255; H.sync_slot = H.rc_slot = -1; H.last_slot = -1;

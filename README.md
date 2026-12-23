@@ -192,8 +192,8 @@ idf.py -C firmware -p /dev/ttyACM0 flash
 
 - `tests/run.sh` checks the decoders on a PC with generated signals (needs only gcc).
 
-> **About half of all binding phrases do not work on the classic ESP32, ESP32-C3 and ESP8266 versions yet.** ExpressLRS turns the signal's direction around depending
-> on the key, and these versions handle only one of the two. If nothing is received, try another phrase on both sides. Fixed on the ESP32-S3.
+> v0.2.0 and older: about half of all binding phrases do not work on the classic ESP32, ESP32-C3 and ESP8266. Fixed after that; checked with generated signals and
+> builds, not yet with a real transmitter on such a phrase.
 
 **Classic ESP32** (original dual-core chip, 4 MB flash, USB serial at 2 Mbaud):
 

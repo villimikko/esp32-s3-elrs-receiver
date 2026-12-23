@@ -94,10 +94,10 @@ static void follow(int seconds, int thr) {
         hop(HOME); int pk; TICK(); ESP.wdtFeed(); F.acq++;
         prep(32); const bool heard = trigger(thr, 7, 16000000, &pk); prep(8); if (!heard) continue;      // 32-sample windows hear mostly the tuned channel
         record(5200, 0, 5); L_buf = buf; L_n = 5200; const uint32_t r0 = rec0; int32_t pos = 40; lora_pkt_t o; bool hit = false;
-        while (!hit && lora_find(&pos, &o)) hit = good(&o) && (o.p[0] & 3) != 2 && o.cfo16 > -16 && o.cfo16 < 64;
+        while (!hit && lora_find(&pos, &o)) hit = good(&o) && (o.p[0] & 3) != 2 && (L_mirror ? -o.cfo16 : o.cfo16) > -16 && (L_mirror ? -o.cfo16 : o.cfo16) < 64;
         if (!hit) continue;
         // SFD time in cycles: 128 cycles per sample, 13 units per sample
-        uint32_t tref = r0 + (uint32_t)((int64_t)o.sfd * 128 / 13); int nref = (o.init ^ seed) & 255, per = SLOT - o.cfo16 / 4; F.cfo = o.cfo16; const int c16 = o.cfo16;
+        uint32_t tref = r0 + (uint32_t)((int64_t)o.sfd * 128 / 13); int nref = (o.init ^ seed) & 255, per = SLOT - (L_mirror ? -o.cfo16 : o.cfo16) / 4; F.cfo = o.cfo16; const int c16 = o.cfo16;
         // 2. that channel comes three times per cycle: try each place
         for (int cand = 0; cand < 240 && !locked && used < total; cand++) {
             if (seq[cand] != HOME) continue;
@@ -159,7 +159,7 @@ static void link_from_uid(const uint8_t *u) {
         r = (214013u * r + 2531011u) & 0x7fffffffu; const int j = i / 80 * 80 + (int)((r >> 16) % 79) + 1;
         const uint8_t t = seq[i]; seq[i] = seq[j]; seq[j] = t;
     }
-    seed = (((int)u[4] << 8 | u[5]) ^ 0x0400) & 0x3fff; uid4 = u[4]; uid5 = u[5];
+    seed = (((int)u[4] << 8 | u[5]) ^ 0x0400) & 0x3fff; uid4 = u[4]; uid5 = u[5]; L_mirror = !(u[5] & 1);
 }
 static int g_rf = 4, g_vga = 4;
 static void radio() { wifi_set_channel(7); delay(40); set_rf_freq_offset(chip6_phy_init_ctrl[1], 2442, -1638); gain(g_rf, g_vga); }     // right before listening: the Wi-Fi code changes the gain

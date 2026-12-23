@@ -40,6 +40,10 @@ typedef struct {
     uint32_t us_ddc, us_search, us_demod, us_total;   // filled by the caller's timer hook
 } elrs_lora_timing_t;
 
+// ELRS mirrors its LoRa signal (inverted I/Q) for the binding phrases whose last UID byte is odd. This decoder was made for that kind;
+// elrs_mirror turns the filtered signal of the other kind around.
+extern bool elrs_mirror;
+
 // Optional timer hook (microseconds), set by platform code. NULL = no timing.
 extern uint32_t (*elrs_lora_now_us)(void);
 

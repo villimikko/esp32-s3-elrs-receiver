@@ -3,4 +3,9 @@
 cd "$(dirname "$0")" || exit 1
 out=$(mktemp -d) || exit 1
 gcc -O2 -Wall -Wno-unused-function -I../firmware/main/elrs -I../firmware/main/targets/esp32 host_test.c -o "$out/host_test" -lm && "$out/host_test" && "$out/host_test" frames | python3 frames.py
-status=$?; rm -r "$out"; exit $status
+status=$?
+chip() { gcc -O2 -Wall -Wno-unused-function -Wno-unused-variable "$@" -o "$out/chip" -lm && "$out/chip" || status=1; }      # decoders of the other chips
+chip -DCHIP_8266 -I../firmware-esp8266 chips_test.c
+chip -DCHIP_C3 -I../firmware-c3/main/targets/esp32c3 chips_test.c
+chip -I../firmware-classic/main/elrs -I../firmware-classic/main/targets/esp32 chips_test.c ../firmware-classic/main/elrs/elrs_lora.c
+rm -r "$out"; exit $status

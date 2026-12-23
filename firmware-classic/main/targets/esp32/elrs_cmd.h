@@ -301,6 +301,7 @@ static bool elrs_fhss_command(const char *line) {
     if (strncmp(line, "ELRSF ", 6) || sscanf(line, "ELRSF %u %x", &count, &uid) != 2) return false;
     uint8_t u2 = uid >> 24, u3 = uid >> 16, u4 = uid >> 8, u5 = uid;
     fhss_build(((uint32_t)u2 << 24) | ((uint32_t)u3 << 16) | ((uint32_t)u4 << 8) | (uint8_t)(u5 ^ 4));
+    elrs_mirror = !(u5 & 1);
     const unsigned crc_hi = ((((unsigned)u4 << 8) | u5) ^ 0x0400u) >> 8 & 0x3F;
     elrs_lora_now_us = elrs_now;
     elrs_lora_cfg_t cfg = {5, 6, 8, false, 0, 0, false};
@@ -735,6 +736,7 @@ static bool elrs_dual_command(const char *line) {
 static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool autorun) {
     uint8_t u2 = uid >> 24, u3 = uid >> 16, u4 = uid >> 8, u5 = uid;
     fhss_build(((uint32_t)u2 << 24) | ((uint32_t)u3 << 16) | ((uint32_t)u4 << 8) | (uint8_t)(u5 ^ 4));
+    elrs_mirror = !(u5 & 1);
     memset((void *)&dual, 0, sizeof dual);
     portMUX_INITIALIZE(&dual.mux);
     dual.u5 = u5; dual.crc_hi = ((((unsigned)u4 << 8) | u5) ^ 0x0400u) >> 8 & 0x3F;

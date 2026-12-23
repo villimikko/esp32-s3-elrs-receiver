@@ -3,6 +3,12 @@
 Versions are `v0.x.0`: experimental, anything may still change. Each one is a [release](https://github.com/villimikko/esp32-s3-elrs-receiver/releases) with
 its source. The chips have separate folders; a version says which of them it changes. Numbers were measured indoors on one board unless stated otherwise.
 
+## Not released yet
+
+**Fixed**
+- **All binding phrases on the classic ESP32, ESP32-C3 and ESP8266 too**, for receiving and for replies. Checked on a PC with each chip's own decoder: signals of
+  both kinds are received equally well. Not yet tried on the boards or with a real transmitter on such a phrase.
+
 ## v0.2.0 (23 December 2026): ESP32-S3 only
 
 **Fixed**

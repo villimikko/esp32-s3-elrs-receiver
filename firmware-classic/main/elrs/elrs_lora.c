@@ -20,6 +20,7 @@
 typedef struct { float r, i; } cf;
 
 uint32_t (*elrs_lora_now_us)(void) = 0;
+bool elrs_mirror;
 int elrs_prof_mode;          /* profiling (float DDC): 1 = stop after stage 1, 2 = read+mix only */
 volatile int32_t elrs_prof_sink;
 // Optional split input: samples [split, n) are read from iq_hi[0..] instead of iq[2*split..]
@@ -310,6 +311,7 @@ int elrs_ddc_reftest(const int8_t *iq, int n, float off, int inv, double *maxdif
 /* words != NULL: read raw ESP-SDR dump words (I = bits 2..9, -Q = bits 12..19) instead of packed int8 pairs */
 static HOT int channelise_src(const int8_t *iq, const uint32_t *words, int n, float off_hz, bool inv, cf *dst) {
     if (!lut_ready) lut_init();
+    const float mirror = elrs_mirror ? -1.f : 1.f;
     if (!ilut_ready) {
         if (!isin_lut) isin_lut = (int16_t *)malloc(sizeof(int16_t) << LUT_BITS);
         for (int i = 0; i < (1 << LUT_BITS); i++) isin_lut[i] = (int16_t)lrintf(16384.0f * sin_lut[i]);
@@ -413,7 +415,7 @@ static HOT int channelise_src(const int8_t *iq, const uint32_t *words, int n, fl
                     b0r += tp[j] * wr3[k]; b0i += tp[j] * wi3[k];
                     b1r += tp[j + 1] * wr3[k - 1]; b1i += tp[j + 1] * wi3[k - 1];
                 }
-                if (out < ELRS_MAX_CH_SAMP) { dst[out].r = b0r + b1r; dst[out].i = b0i + b1i; out++; }
+                if (out < ELRS_MAX_CH_SAMP) { dst[out].r = b0r + b1r; dst[out].i = mirror * (b0i + b1i); out++; }
             }
             /* next output: 16m/13 advances by 1 + 3/13 */
             n0 += 1; p3 += S3_DOWN - S3_UP;
@@ -535,7 +537,7 @@ static HOT int stage23(const int16_t *s1v, int m1, cf *dst) {
                     b0r += tp[j] * wr3[k]; b0i += tp[j] * wi3[k];
                     b1r += tp[j + 1] * wr3[k - 1]; b1i += tp[j + 1] * wi3[k - 1];
                 }
-                if (out < ELRS_MAX_CH_SAMP) { dst[out].r = b0r + b1r; dst[out].i = b0i + b1i; out++; }
+                if (out < ELRS_MAX_CH_SAMP) { dst[out].r = b0r + b1r; dst[out].i = elrs_mirror ? -(b0i + b1i) : b0i + b1i; out++; }
             }
             /* next output: 16m/13 advances by 1 + 3/13 */
             n0 += 1; p3 += S3_DOWN - S3_UP;
