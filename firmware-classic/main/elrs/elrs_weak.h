@@ -136,6 +136,11 @@ static void weak_known(const uint8_t last[8], int16_t *known) {      // what the
 static inline int weak_max(int a, int b) { return a > b ? a : b; }
 // Error correction. What the 16 candidates of every half-byte say about their bits goes back into the symbols, where it rules out values, and so on.
 // Then the best message, or one near it that fits the CRC. Returns the number of swaps, -1: nothing fits.
+// Swapping makes a packet out of about 1 in 600 noise recordings, so only in the first moments after an ordinary packet, not for the whole time error correction runs.
+#ifndef WEAK_SWAP_US
+#define WEAK_SWAP_US 10000
+#endif
+static bool weak_swap;
 static WEAK_HOT int weak_soft(int sf, int cr, uint32_t have, uint16_t expect, const int16_t *known, uint8_t *p) {
     const int M = 1 << sf, total = 16 * cr; int16_t in[8 * 16 + 8], prior[8 * 16 + 8]; int code[16][16];
     memset(prior, 0, sizeof prior); memcpy(prior, known, 64 * 2);
@@ -163,6 +168,7 @@ static WEAK_HOT int weak_soft(int sf, int cr, uint32_t have, uint16_t expect, co
             alt[i].cost = cost; alt[i].k = (uint8_t)k; alt[i].x = (uint8_t)(best ^ c); alt[i].syn = 0; for (int b = 0; b < 4; b++) if ((best ^ c) >> b & 1) alt[i].syn ^= weak_syn[16 * b + k]; } }
     uint8_t wh = 255; for (int j = 0; j < 8; j++) { p[j] = (uint8_t)((nib[2 * j] | nib[2 * j + 1] << 4) ^ wh); wh = (uint8_t)(wh << 1 | ((wh >> 7 ^ wh >> 5 ^ wh >> 4 ^ wh >> 3) & 1)); }
     syn = weak_check(p, expect); if (!syn) return 0;
+    if (!weak_swap) return -1;
     int most = WEAK_COST + 1, pick[3] = {-1, -1, -1}; uint8_t seen[WEAK_COST / 8 + 1] = {0};
 #define WEAK_TRY(sum, sy, i, j, k) { const int e = (sum) >> 3; if (seen[e] < 255) seen[e]++; if ((sy) == syn) { most = (sum); pick[0] = (i); pick[1] = (j); pick[2] = (k); } }
     for (int a = 0; a < na; a++) { if (alt[a].cost >= most) break;
@@ -210,6 +216,7 @@ static WEAK_HOT int weak_decode(const weak_rec_t *rec, const elrs_lora_cfg_t *cf
     if (!weak_syn[0]) for (int i = 0; i < 64; i++) { uint8_t e[8] = {0}; e[(i & 15) / 2] = (uint8_t)(1 << (i / 16 + 4 * (i & 1))); weak_syn[i] = weak_check(e, 0); }
     weak_setup(sf); memset(d, 0, sizeof *d); o[0].n = o[1].n = 0;
     const bool ready = weak_track.n >= 16, deep = ready && until && now - weak_plain < 100000;      // error correction only while packets keep arriving: noise must not become control data
+    weak_swap = now - weak_plain < WEAK_SWAP_US;
     int looks = 0, first = 0;
     for (int clean = 0; ready && clean < 2 && !got; clean++) {
         if (clean && !(deep && weak_on & 2 && weak_blank(y, ny) + (rec->ny2 ? weak_blank(y + 2 * ny, rec->ny2) : 0))) break;

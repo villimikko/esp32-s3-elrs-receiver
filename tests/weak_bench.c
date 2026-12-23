@@ -49,6 +49,7 @@ static bool old_decode(int ny, const elrs_lora_cfg_t *cfg, uint16_t expect, elrs
     }
     return false;
 }
+static int noise_how[4];         // accepted noise: 1 plain, 2 corrected, 3 with a swap
 static double run(const case_t *k, double snr, int packets, int sign, bool new, double *wrong) {
     int good = 0, bad = 0; const double amp = 40 * sqrt(2 * .05078) * pow(10, snr / 20); const elrs_lora_cfg_t cfg = {(uint8_t)rp->sf, (uint8_t)rp->cr, 8, false, 0, 0, false};
     double drift = 0, off = 0; int stick[4] = {500, 300, 512, 800}; const uint16_t base = (uint16_t)(rnd() & 0x3fff); weak_reset(); elrs_mirror = sign < 0;      // off: the receiver's error in the time of the next packet, us
@@ -65,9 +66,10 @@ static double run(const case_t *k, double snr, int packets, int sign, bool new, 
         fir_prepare(w, two ? 28640 : rp->ncap); elrs_lora_decode_t d = {0}; weak_rec_t rec = {ch, 0, 0, 0}; const int from = two * 40 + 1240;      // the second part starts when the first is filtered
         const int ny = rec.ny = fir_run(w, two ? two * 16 : rp->ncap, ch, 1700); if (two) { rec.gap = (float)from * 13 / 128; rec.ny2 = fir_run(w + from, 28640 - from > 16380 ? 16380 : 28640 - from, ch + 2 * ny, 1700); }
         for (int i = 0; i < 2 * (rec.ny + rec.ny2); i++) ch[i] *= 4;      // about the strongest signal the chip can have
-        const bool got = new ? weak_decode(&rec, &cfg, rp->tfix, rp->narrow, rp->wide, expect, base, (int64_t)(i + learn) * rp->us, 1, &d) != 0 : old_decode(ny, &cfg, expect, &d);
+        if (k->absent && !teach) weak_plain = (int64_t)(i + learn) * rp->us - 50000;          // always as if a packet had just been there: the first 100 ms after a loss
+        const int how = new ? weak_decode(&rec, &cfg, rp->tfix, rp->narrow, rp->wide, expect, base, (int64_t)(i + learn) * rp->us, 1, &d) : old_decode(ny, &cfg, expect, &d); const bool got = how != 0;
         if (got) { const double e = d.t_sfd / 1.625 + rp->aim; off += (e < 0 ? ceil(e) : floor(e)) / 2; }
-        if (!teach) { if (got && !memcmp(d.payload, p, 8)) good++; else if (got) bad++; }
+        if (!teach) { if (got && !memcmp(d.payload, p, 8)) good++; else if (got) { bad++; if (k->absent) noise_how[how]++; } }
     }
     *wrong += bad; return (double)good / packets;
 }
@@ -79,7 +81,7 @@ int main(int argc, char **argv) {
     for (unsigned c = 0; c < sizeof cases / sizeof *cases; c++) { const case_t *k = &cases[c]; if (only >= 0 && only != (int)c) continue;
         for (int sign = 1; sign >= -1; sign -= 2) {
             printf("%-22s %s", k->name, sign > 0 ? "normal  " : "mirrored"); double wrong = 0, lost = 0, last = 0, x50 = 99, x90 = 99, ls = 0;
-            if (k->absent) { const double g = run(k, 0, packets * 10, sign, new, &wrong); (void)g; printf("  accepted from noise: %.0f of %d\n", wrong, packets * 10); continue; }
+            if (k->absent) { const double g = run(k, 0, packets * 10, sign, new, &wrong); (void)g; printf("  accepted from noise: %.0f of %d (plain %d, corrected %d, swapped %d)\n", wrong, packets * 10, noise_how[1], noise_how[2], noise_how[3]); memset(noise_how, 0, sizeof noise_how); if (new && wrong > packets * 10 * .001) { printf("FAILED: too much noise accepted\n"); worst = 99; } continue; }
             for (double s = hz == 500 ? -8 : -12; s <= 4; s += 1) { const double r = run(k, s, packets, sign, new, &wrong); lost += (1 - r) * packets; printf(" %3.0f", 100 * r);
                 if (last < .5 && r >= .5 && x50 > 50) x50 = ls + (.5 - last) / (r - last);
                 if (last < .9 && r >= .9 && x90 > 50) x90 = ls + (.9 - last) / (r - last);

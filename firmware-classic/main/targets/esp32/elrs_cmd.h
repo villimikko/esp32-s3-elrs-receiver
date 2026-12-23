@@ -1048,7 +1048,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
         unsigned el;
         int64_t t0 = esp_timer_get_time();
         w_wait += t0 - tw0;
-        const bool two = split_mode && j.locked && combo.active && !j.held && !hide.left && !hide.on && two_wanted(j.n_slot, t0); was_two = two; if (two) j.ncap = TWO_FIRST;
+        const bool two = split_mode && j.locked && combo.active && !j.held && !hide.left && !hide.on && t0 - proof_t < 100000 && two_wanted(j.n_slot, t0); was_two = two; if (two) j.ncap = TWO_FIRST;
         if (!ELRS_ACQ(j.ncap, &el)) continue;
         prof[0] += esp_timer_get_time() - t0;
         j.hidden = hide_over((uint32_t *)ELRS_SAMPLES, j.ncap, t0);
