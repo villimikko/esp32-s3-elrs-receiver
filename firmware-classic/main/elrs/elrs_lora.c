@@ -932,6 +932,8 @@ int elrs_lora_decode_channel(const int8_t *iq, int n, float off, const elrs_lora
             if (cfg->search_hi > 0 && (g * step < cfg->search_lo || g * step > cfg->search_hi)) continue;
             // grid step N/4: SFD downchirps at g, g+4; fixed upchirps at g+9, g+13
             float s = grid_pd[g] + grid_pd[g + 4] + grid_pu[g + 9] + grid_pu[g + 13];
+            // Timing only: the two chirps downwards must be there as well, or the preamble passes for an SFD
+            if (cfg->sfd_only && 4 * (grid_pd[g] + grid_pd[g + 4]) < s) continue;
             if (s > best) { best = s; bg = g; }
         }
         if (bg < 0 || best < 4 * 6.0f) break;
@@ -955,7 +957,10 @@ int elrs_lora_decode_channel(const int8_t *iq, int n, float off, const elrs_lora
         int k1 = sym_fft(ch_buf, ny, tfix, sf, ref_dn, &r1);
         int k2 = sym_fft(ch_buf, ny, tfix + N, sf, ref_dn, &r2);
         int kfix = (r2 > r1) ? k2 : k1;
-        (void)k1; (void)k2;
+        if (cfg->sfd_only) {         // and both of a pair must have the same tone
+            float r; const int d1 = sym_fft(ch_buf, ny, bt, sf, ref_up, &r), d2 = sym_fft(ch_buf, ny, bt + N, sf, ref_up, &r), a = (d1 - d2) & (M - 1), b = (k1 - k2) & (M - 1);
+            if ((a > 1 && a < M - 1) || (b > 1 && b < M - 1)) break;
+        }
         int words[40], nw = 0;
         int tdata = bt + (17 * N) / 4;
         int max_words = (cfg->cr * 2 * cfg->nbytes + sf - 1) / sf;
@@ -988,7 +993,7 @@ int elrs_lora_decode_channel(const int8_t *iq, int n, float off, const elrs_lora
 #define TSYM_RAW(y, ny, s, sf, r) sym_fft((y), (ny), (s), (sf), ref_dn, (r))
 #endif
 /* per-search cache of symbol transforms (the final timing check already transforms the first data symbols) */
-static struct { int start, k, k2; float r, r2; } tcache[24]; static int tcache_n;
+static struct { int16_t start; int8_t k, k2; float r, r2; } tcache[96]; static int tcache_n; static bool tcache_keep;
 static int weak_w[40], weak_w2[40], weak_n; static float weak_r[40];
 static int tsym(const cf *y, int ny, int s, int sf, float *r) {
 #ifdef TM_NO_CACHE
@@ -996,7 +1001,7 @@ static int tsym(const cf *y, int ny, int s, int sf, float *r) {
 #endif
     for (int i = 0; i < tcache_n; i++) if (tcache[i].start == s) { *r = tcache[i].r; sc_k2 = tcache[i].k2; sc_r2 = tcache[i].r2; return tcache[i].k; }
     int k = TSYM_RAW(y, ny, s, sf, r);
-    if (tcache_n < 24) { tcache[tcache_n].start = s; tcache[tcache_n].k = k; tcache[tcache_n].r = *r; tcache[tcache_n].k2 = sc_k2; tcache[tcache_n].r2 = sc_r2; tcache_n++; }
+    if (tcache_n < (int)(sizeof tcache / sizeof *tcache)) { tcache[tcache_n].start = s; tcache[tcache_n].k = k; tcache[tcache_n].r = *r; tcache[tcache_n].k2 = sc_k2; tcache[tcache_n].r2 = sc_r2; tcache_n++; }
     return k;
 }
 static float timed_metric(const cf *y, int ny, int tau, int sf, int nsym_max) {
@@ -1039,7 +1044,7 @@ int elrs_lora_retime(float off, const elrs_lora_cfg_t *cfg, int t_fix, int win, 
 #endif
 static int timed_search(const cf *y, int ny, float off, const elrs_lora_cfg_t *cfg, int t_fix, int win, elrs_lora_decode_t *out) {
     int sf = cfg->sf, M = 1 << sf, N = 2 * M;
-    tcache_n = 0;
+    if (!tcache_keep) tcache_n = 0;
     /* coarse scan, step N/16 (4 chips); keep the metric at every grid point */
     const int st0 = N / 16;
     float mg[64]; int ng = 0, bi = 0;
@@ -1114,6 +1119,10 @@ int elrs_lora_decode_timed_ch(const void *ch, int ny, float off, const elrs_lora
     mem_init();
     make_refs(cfg->sf);
     return timed_search((const cf *)ch, ny, off, cfg, t_fix, win, out);
+}
+// The same recording again with another window: what the first look has transformed is still known (the time grids agree if the centres are whole steps apart).
+int elrs_lora_decode_again_ch(const void *ch, int ny, float off, const elrs_lora_cfg_t *cfg, int t_fix, int win, elrs_lora_decode_t *out) {
+    tcache_keep = true; const int nd = timed_search((const cf *)ch, ny, off, cfg, t_fix, win, out); tcache_keep = false; return nd;
 }
 #endif
 

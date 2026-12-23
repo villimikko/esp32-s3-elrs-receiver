@@ -76,6 +76,8 @@ int elrs_lora_stage23(const int16_t *s1, int m, void *dst);
 int elrs_lora_channelise_words(const uint32_t *words, int n, float chan_offset_hz, bool inverted_iq, void *dst);
 int elrs_lora_decode_timed_ch(const void *ch, int ny, float chan_offset_hz, const elrs_lora_cfg_t *cfg,
                               int t_fix, int win, elrs_lora_decode_t *out);
+int elrs_lora_decode_again_ch(const void *ch, int ny, float chan_offset_hz, const elrs_lora_cfg_t *cfg,
+                              int t_fix, int win, elrs_lora_decode_t *out);      // directly after elrs_lora_decode_timed_ch on the same buffer
 extern int (*elrs_lora_core_id)(void);
 
 // Input in two pieces (heap fragmentation): samples [split, n) come from hi. NULL = one buffer.

@@ -8,4 +8,5 @@ chip() { gcc -O2 -Wall -Wno-unused-function -Wno-unused-variable "$@" -o "$out/c
 chip -DCHIP_8266 -I../firmware-esp8266 chips_test.c
 chip -DCHIP_C3 -I../firmware-c3/main/targets/esp32c3 chips_test.c
 chip -I../firmware-classic/main/elrs -I../firmware-classic/main/targets/esp32 chips_test.c ../firmware-classic/main/elrs/elrs_lora.c
+gcc -O2 -Wall -I../firmware-classic/main/elrs -I../firmware-classic/main/targets/esp32 classic_link.c ../firmware-classic/main/elrs/elrs_lora.c -o "$out/noise" -lm 2>/dev/null && "$out/noise" || status=1     # noise against the checksum, finding the SFD
 rm -r "$out"; exit $status
