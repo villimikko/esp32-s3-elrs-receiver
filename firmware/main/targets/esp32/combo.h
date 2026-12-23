@@ -3,6 +3,7 @@
 #include "telemetry.h"
 #include "esp_system.h"
 #include "turnaround.h"
+static const int lead500 = 860;          // us before a 500 Hz reply
 static int flrc_lead = 1900, flrc_early = 500;       // us before an FLRC reply: samples and radio setup; extra time for the planning
 static int slow_lead(void); static bool slow_prepare(const uint8_t pkt[8], int32_t slot);        // slow_reply.h
 static struct {
@@ -70,7 +71,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
     int64_t sfd=ref+(int64_t)(slot-nref)*rp->us;
     const bool late=reply_late && tx_quick && rp->code==27 && !tune.dual;
     if (late!=reply_now) return false;
-    const int lead=rp->slow ? slow_lead() : reply_now ? LATE_SETUP : tx_quick && rp->hz==500 ? 700 : clean_lead;
+    const int lead=rp->slow ? slow_lead() : reply_now ? LATE_SETUP : tx_quick && rp->hz==500 ? lead500 : clean_lead;
     const int earliest=reply_now ? 4000 : rp->code!=27 ? rp->launch+lead+(rp->slow==2 ? flrc_early : 500)+rp->us : tune.dual ? clean_plan_dual : clean_plan;
     if (sfd-now>earliest || sfd-now<rp->launch+lead+(reply_now ? 0 : 100)) return false;      // must leave time for the radio setup
     history_t snap;
