@@ -77,6 +77,15 @@ static int lora_init(const uint8_t *p) {                          // CRC start v
     for (int i = 6; i >= 0; i--) { for (int b = 0; b < 8; b++) c = c & 1 ? ((c ^ 0x2E57) & 0x3fff) >> 1 | 0x2000 : c >> 1; c ^= (uint32_t)d[i] << 6; c &= 0x3fff; }
     return (int)c;
 }
+static void HOT lora_bytes(const uint16_t *pl, lora_pkt_t *o) {        // message bytes from the first four bit planes
+    uint8_t w = 255;
+    for (int j = 0; j < 8; j++) {
+        unsigned b = 0;
+        for (int k = 0; k < 4; k++) { b |= (pl[k] >> 2 * j & 1u) << k; b |= (pl[k] >> (2 * j + 1) & 1u) << (k + 4); }
+        o->p[j] = b ^ w; w = (uint8_t)(w << 1 | ((w >> 7 ^ w >> 5 ^ w >> 4 ^ w >> 3) & 1));
+    }
+    o->init = lora_init(o->p);
+}
 static void HOT lora_bits(const uint8_t *g, int nsym, lora_pkt_t *o) {
     uint16_t pl[8] = {0}, have[8] = {0};
     for (int j = 0; j < nsym; j++) {
@@ -85,13 +94,7 @@ static void HOT lora_bits(const uint8_t *g, int nsym, lora_pkt_t *o) {
     }
     const uint16_t want[2] = {(uint16_t)(pl[0] ^ pl[1] ^ pl[2]), (uint16_t)(pl[1] ^ pl[2] ^ pl[3])}; o->par_ok = o->par_n = 0;
     for (int i = 0; i < 2; i++) { o->par_n += __builtin_popcount(have[4 + i]); o->par_ok += __builtin_popcount((uint16_t)(~(want[i] ^ pl[4 + i]) & have[4 + i])); }
-    uint8_t w = 255;
-    for (int j = 0; j < 8; j++) {
-        unsigned b = 0;
-        for (int k = 0; k < 4; k++) { b |= (pl[k] >> 2 * j & 1u) << k; b |= (pl[k] >> (2 * j + 1) & 1u) << (k + 4); }
-        o->p[j] = b ^ w; w = (uint8_t)(w << 1 | ((w >> 7 ^ w >> 5 ^ w >> 4 ^ w >> 3) & 1));
-    }
-    o->init = lora_init(o->p);
+    lora_bytes(pl, o);
 }
 static inline int wrap16(int e) { const int m = 16 * L_N; e &= m - 1; return e >= m / 2 ? e - m : e; }
 // Second fixed up-chirp starts near t, frequency offset c16 (1/16 bin) known: it gives this packet's timing error *err in 1/16 chip
@@ -171,4 +174,7 @@ static void HOT c3_box(const uint32_t *w, uint32_t *out, int nout, int step) {
 #undef ADD
         out[k] = C3_PAIR(2 * s - 4096, 2 * (t >> 10) - 4096);
     }
+    // The receiver has a constant offset, often stronger than its noise. It would look like noise to the decoder: take the mean out.
+    int32_t a = 0, b = 0; for (int k = 0; k < nout; k++) { a += (int32_t)out[k] >> 16; b += (int16_t)out[k]; }
+    a /= nout; b /= nout; for (int k = 0; k < nout; k++) out[k] = (uint32_t)(((int32_t)out[k] >> 16) - a) << 16 | ((uint32_t)((int16_t)out[k] - b) & 0xffffu);
 }
