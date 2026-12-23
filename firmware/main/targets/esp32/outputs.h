@@ -10,16 +10,16 @@
 enum { OUT_MAX=4, OUT_BITS=14, OUT_HZ=50 };
 typedef struct { uint8_t gpio, ch; uint16_t fs_us; uint8_t reverse, arm; } out_cfg_t;       // ch 1 to 12 (5: arm switch), 0: off. fs_us 0: no pulses in failsafe. arm: failsafe value unless armed
 static out_cfg_t out_cfg[OUT_MAX]; static uint16_t out_fs_ms=500, out_now[OUT_MAX];
-static volatile uint16_t out_us[CHANNELS]; static volatile bool out_was_off; static volatile uint32_t out_ms; static volatile bool out_seen;       // values and time of the last packet
+// Pulse lengths of all channels, the same in CRSF units, the radio's power code.
+static volatile uint16_t out_us[CHANNELS]; static uint16_t chan[CHANNELS]; static volatile uint8_t chan_power; static volatile bool out_was_off; static volatile uint32_t out_ms; static volatile bool out_seen;       // values and time of the last packet
 static unsigned out_failsafes; static bool out_lost=true; static esp_timer_handle_t out_timer;
 static inline uint32_t out_clock(void) { return (uint32_t)(esp_timer_get_time()/1000); }
 // From the receiver, only for packets that count (elrs_cmd.h).
 static void out_values(const uint8_t p[8], int32_t slot, bool hybrid) {
-    static uint16_t us[CHANNELS];
-    if (!out_seen) for (int k=0; k<CHANNELS; k++) us[k]=k==4 ? 1000 : 1500;       // switches that have not arrived yet: middle
-    channels_unpack(p,(uint8_t)slot,hybrid,us);
-    for (int k=0; k<CHANNELS; k++) out_us[k]=us[k];
-    if (us[4]<1500) out_was_off=true;          // armed counts only after the switch has been off once: nothing starts moving at power-on
+    if (!out_seen) for (int k=0; k<CHANNELS; k++) chan[k]=k==4 || k==13 ? 191 : 992;       // switches that have not arrived yet: middle
+    const int power=channels_unpack(p,(uint8_t)slot,hybrid,chan); if (power>=0) chan_power=(uint8_t)power;
+    for (int k=0; k<CHANNELS; k++) out_us[k]=(uint16_t)crsf_us(chan[k]);
+    if (chan[4]<992) out_was_off=true;          // armed counts only after the switch has been off once: nothing starts moving at power-on
     out_ms=out_clock(); __asm__ volatile("memw" ::: "memory"); out_seen=true;
 }
 static bool out_pin_ok(int gpio) { return gpio>=1 && gpio<=9; }       // the free pads of the XIAO ESP32-S3: D0 to D5 and D8 to D10
@@ -50,13 +50,11 @@ static bool out_start(int k) {
     }
     const ledc_channel_config_t l={.gpio_num=c.gpio,.speed_mode=LEDC_LOW_SPEED_MODE,.channel=(ledc_channel_t)k,.timer_sel=LEDC_TIMER_0,.duty=0,.hpoint=0};
     out_now[k]=0; if (ledc_channel_config(&l)!=ESP_OK) return false;
-    if (!out_timer) {
-        const esp_timer_create_args_t a={.callback=out_tick,.name="outputs"};
-        if (esp_timer_create(&a,&out_timer)!=ESP_OK || esp_timer_start_periodic(out_timer,5000)!=ESP_OK) return false;
-    }
     return true;
 }
 static void out_load(void) {
+    const esp_timer_create_args_t a={.callback=out_tick,.name="outputs"};       // also watches the link for the serial port
+    if (!out_timer && esp_timer_create(&a,&out_timer)==ESP_OK) esp_timer_start_periodic(out_timer,5000);
     nvs_handle_t h; size_t n=sizeof out_cfg;
     if (nvs_open("elrs",NVS_READONLY,&h)!=ESP_OK) return;
     if (nvs_get_blob(h,"out",out_cfg,&n)!=ESP_OK || n!=sizeof out_cfg) memset(out_cfg,0,sizeof out_cfg);

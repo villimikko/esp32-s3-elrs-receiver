@@ -40,7 +40,7 @@ typedef struct {
     int64_t rc_time, sync_time;
     int rssi, snr_q4, latency;
     uint32_t rssi_ms;            // time of the last usable RSSI
-    bool matched, armed, hybrid;       // hybrid: how the switch channels are packed
+    bool matched, armed, hybrid, mavlink;       // hybrid: how the switch channels are packed
     uint8_t dl_ack;
     uint8_t denom;            // telemetry ratio 1:denom from the last SYNC packet, 0 = telemetry off
     uint8_t model;            // model number the transmitter asks for, 255 = Model Match off
@@ -57,12 +57,19 @@ static bool frame_crc(const uint8_t p[8], unsigned seed) {
 
 // Uplink data (the radio's Lua script asks the receiver questions): confirm each piece as an ELRS receiver does, by flipping a
 // bit in our replies. The contents are not used. Without this the transmitter keeps asking and stays at telemetry ratio 1:2.
-static void uplink_data(history_t *h, unsigned index) {
+// Whole messages go to the serial port and the settings menu (serial_port.h). While one waits there, the next is not confirmed, so the radio repeats it.
+static uint8_t ul_msg[72]; static volatile int ul_len; static int ul_at;
+static void uplink_data(history_t *h, unsigned index, const uint8_t *piece, int size) {
+    if (ul_len && index != UL_RESYNC) return;
+    const bool last = index == 0 && h->ul_next > 1;
     if (index == UL_RESYNC) h->ul_next = 1;
     else if (index == 0 && h->ul_next > 1) h->ul_next = 1;                       // last piece
     else if (index == h->ul_next) h->ul_next++;
     else if (index == 1 && h->ul_next > 2) h->ul_next = 2;                       // the sender started over
     else return;                                                                // repeat of a piece we already have
+    if (index == UL_RESYNC || index == 1) ul_at = 0;
+    if (index != UL_RESYNC && ul_at + size <= (int)sizeof ul_msg) { memcpy(ul_msg + ul_at, piece, (size_t)size); ul_at += size; }
+    if (last && size) ul_len = ul_at;
     h->ul_confirm = !h->ul_confirm; h->ul_count++;
 }
 
@@ -80,17 +87,17 @@ static void record_frame(history_t *h, const uint8_t p[8], int32_t slot, int64_t
         !frame_crc(p,base ^ (type == 2 ? 0 : (slot&255)))) return;
     if (type == 2) {
         h->matched = p[1] == expected_index && p[2] == (slot & 255) && p[3] == rp->code &&
-                     (p[4] & 0x70) == 0 && p[5] == uid4 && ((p[6] ^ uid5) & 0xc0) == 0;   // no Gemini, normal protocol
+                     (p[4] & 0x50) == 0 && p[5] == uid4 && ((p[6] ^ uid5) & 0xc0) == 0;   // no Gemini; normal or MAVLink
         rate_next = !h->matched && p[1] == expected_index && p[2] == (slot & 255) && p[5] == uid4 && p[3] != rp->code ? p[3] : 0;
         if (!h->matched) { h->rejected_sync++; memcpy(clean_bad,p+1,4); clean_bad[4]=p[5]==uid4 && p[6]==uid5; clean_bad_idx=expected_index; return; }
         const unsigned code = (p[4] >> 1) & 7, mm = (p[6] ^ uid5) & 63;
         h->denom = code ? 256u >> code : 0;
         h->model = mm ? ~mm & 63 : 255;                      // Model Match: ~model number is hidden in the last UID byte
-        h->hybrid = p[4] & 1; h->sync_slot = slot; h->sync_time = stamp; h->match_count++;
+        h->hybrid = p[4] & 1; h->mavlink = (p[4] & 0x20) != 0; h->sync_slot = slot; h->sync_time = stamp; h->match_count++;
     }
     if (h->denom && h->denom <= 16) { clean_pos[slot & (h->denom - 1)]++; if (type == 2) clean_pos[16]++; }
     if (type == 3) return;
-    if (type == 1) { if (!h->ul_next) h->ul_next = 1; uplink_data(h, p[1] & 127); }
+    if (type == 1) { if (!h->ul_next) h->ul_next = 1; uplink_data(h, p[1] & 127, p + 2, rp->nb == 8 ? 5 : 0); }
     int advance = slot - h->last_slot;
     h->valid = (advance >= 64 ? 0 : h->valid << advance) | 1;
     h->last_slot = slot;

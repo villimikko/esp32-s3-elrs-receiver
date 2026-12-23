@@ -12,11 +12,11 @@
 #include "esp_timer.h"
 #include "driver/gptimer.h"
 // Stops this core until shortly before time t (us): cooler than waiting in a loop. A timer interrupt wakes it.
-static int nap_on = 1; static bool nap_rate; static int64_t nap_us;      // nap_rate: too fast a rate, decoding needs all the time
+static int nap_on = 1; static bool nap_rate; static int64_t nap_us;      // nap_rate: too fast a rate, decoding needs all the time (TXNAP 2: sleep all the same)
 static bool IRAM_ATTR nap_wake(gptimer_handle_t h, const gptimer_alarm_event_data_t *e, void *a) { return false; }
 static void core_nap(int64_t t) {
     static gptimer_handle_t h; static bool failed;
-    if (!nap_on || nap_rate || failed) return;
+    if (!nap_on || (nap_rate && nap_on < 2) || failed) return;
     if (!h) {
         const gptimer_config_t c = {.clk_src = GPTIMER_CLK_SRC_DEFAULT, .direction = GPTIMER_COUNT_UP, .resolution_hz = 1000000};
         const gptimer_event_callbacks_t cb = {.on_alarm = nap_wake};
@@ -896,7 +896,7 @@ static void dual_worker(void *arg) {
                         uint16_t ch[4]; elrs_ota4_channels(d[0].payload, ch);
                         for (int q = 0; q < 4; q++) dual.last_ch[q] = ch[q];
                         dual.last_sw = d[0].payload[6];
-                        if (combo.active && rp->nb == 8) out_values(d[0].payload, n_abs, combo.rx.hybrid);
+                        if (combo.active && rp->nb == 8 && combo.rx.matched && model_ok(combo.rx.model)) { out_values(d[0].payload, n_abs, combo.rx.hybrid); ser_packets++; }
                     }
                     if (dual.last_t) {
                         uint64_t g = t_sfd - dual.last_t; dual.gap_sum += g; dual.ngap++;
@@ -907,6 +907,7 @@ static void dual_worker(void *arg) {
                 }
             }
             portEXIT_CRITICAL(&dual.mux);
+            if (combo.active && good && j.locked) ser_packet(j.rssi, j.snr_q4);
         }
         if (j.locked) lossy16 += ((good ? 0 : 4096) - lossy16) / 16;
         if (combo.active && j.locked && !j.slow && dual.locked && j.cand == probe_id) {
@@ -1326,7 +1327,16 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             (clean_last_whole || (!clean_worker_busy && !uxQueueMessagesWaiting(dual_jobs)))) {
             if (!clean_capture_whole()) continue;
             j.whole = true;
-        } else if (!ELRS_ACQ(j.ncap, &el)) continue;
+        } else {
+#ifdef ELRS_STAGE1_SIMD
+            acquire_nap = locked && !before_reply;       // a reply must follow at once
+#endif
+            const bool taken = ELRS_ACQ(j.ncap, &el);
+#ifdef ELRS_STAGE1_SIMD
+            acquire_nap = false;
+#endif
+            if (!taken) continue;
+        }
         if (combo.active) {
             j.latency = combo_adc_time - t0;
             if (j.latency < 400) clean_lat += (j.latency-clean_lat)/16;

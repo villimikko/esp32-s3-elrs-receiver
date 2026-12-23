@@ -61,7 +61,7 @@ static bool combo_command(const char *line) {
 
 static void combo_link_start(void) {
     uint8_t u[6];
-    out_load();
+    out_load(); ser_start();
     if (!elrs_uid_load(u)) return;
     memset(&combo,0,sizeof combo);
     model_load();

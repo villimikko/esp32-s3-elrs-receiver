@@ -5,6 +5,7 @@
 #include "turnaround.h"
 static const int lead500 = 860;          // us before a 500 Hz reply
 static int flrc_lead = 1900, flrc_early = 500;       // us before an FLRC reply: samples and radio setup; extra time for the planning
+static bool data_busy(void);             // serial_port.h: more telemetry is waiting or will come
 static int slow_lead(void); static bool slow_prepare(const uint8_t pkt[8], int32_t slot);        // slow_reply.h
 static struct {
     bool active, rf, inhibited;
@@ -16,7 +17,7 @@ static struct {
     unsigned data_state;      // pieces of the telemetry frame confirmed so far
     bool data_wait;
     uint8_t data_ack_prev;
-    int64_t data_cooldown;
+    int64_t data_cooldown, stats_time;        // stats_time: last link report sent
     int64_t data_time;         // when the last data reply was sent: only a packet from later can confirm it
     unsigned data_sent, data_acks;
     int64_t started, last_ack_time;
@@ -93,12 +94,15 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
         combo.data_acks++;
         combo.last_ack_time=now;
         if ((int)combo.data_state < parts - 1) combo.data_state++;
-        else { combo.data_state=0; combo.data_cooldown=now+1000000; data_next(); }
+        else { combo.data_state=0; combo.data_cooldown=data_busy() ? 0 : now+1000000; data_next(); }
     }
     if (combo.data_wait && news && clean_data_ch>=0) { clean_power(false); clean_learn(false); clean_prev=0;
         if (++clean_misses>=8) { combo.data_wait=false; combo.data_state=0; clean_misses=0; clean_restarts++; } }
     bool stats_now = (combo.data_wait && !news) || (combo.data_state == 0 && !combo.data_wait &&
                      (now < combo.data_cooldown || (combo.attempts % 4) == 0));
+    // A link report may go between two pieces: on a weak link a message takes seconds, do not let the radio wait that long.
+    if (now-combo.stats_time>=1000000) stats_now=true;
+    if (!data_len) stats_now=true;                      // nothing to tell
     bool use_data = !stats_now && (combo.data_state!=0 || combo.data_wait || !clean_crowded(ch));
     const unsigned pkg = (int)combo.data_state < parts - 1 ? combo.data_state + 1 : 0;
     int64_t launch=sfd+snap.latency-rp->launch;
@@ -160,6 +164,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
         (int)slot,ch,status,(int)use_data,pkg,clean_prev,snap.latency,(int)(updated-launch),snap.rssi,pkt[4],clean_shift,clean_amp);
     clean_prev=-1;
     if (status) combo.errors++;
+    if (!use_data && !status) combo.stats_time=esp_timer_get_time();
     if (use_data) { combo.data_sent++; combo.data_time=esp_timer_get_time(); }
     combo.after=esp_timer_get_time();
     return true;

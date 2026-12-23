@@ -6,7 +6,8 @@
 #include "elrs_flrc.h"
 #include "elrs_wave.h"
 #include "crsf_frame.h"
-#include "channels.h"
+#include "serial_frames.h"
+static void data_next(void) { data_demo(); }
 #include <complex.h>                    // last: its I would clash with a name in the decoder
 
 enum { AIR = 2000000, OUT = 60000, LORA_TRIES = 20, FLRC_TRIES = 200 };
@@ -130,15 +131,34 @@ static void test_channels(void) {
                 else { const int k = (slot % 8 + slot / 8) % 8; p[6] = (uint8_t)(k == 7 ? 5 : sw[k]); }
                 p[6] |= (uint8_t)(arm << 7 | (rand() & 1) << 6); channels_unpack(p, (uint8_t)(slot + 32 * (t & 7)), hybrid, us);
             }
-            for (int k = 0; k < 4; k++) bad += abs(us[k] - (988 + v[k] * 1024 / 1023)) > 1;
-            for (int k = 0; k < 7; k++) bad += abs(us[5 + k] - (1000 + sw[k] * 1000 / (hybrid ? k == 6 ? 15 : 5 : 63))) > 1;
-            bad += us[4] != (arm ? 2000 : 1000);
+            for (int k = 0; k < 4; k++) bad += abs(crsf_us(us[k]) - (988 + v[k] * 1024 / 1023)) > 1;
+            for (int k = 0; k < 7; k++) bad += abs(crsf_us(us[5 + k]) - (1000 + sw[k] * 1000 / (hybrid ? k == 6 ? 15 : 5 : 63))) > 1;
+            bad += crsf_us(us[4]) != (arm ? 2000 : 1000);
         }
         check(!bad, hybrid ? "12 channels, Hybrid switches" : "12 channels, Wide switches");
     }
 }
-int main(void) {
+// Serial formats: the frames are printed for tests/frames.py, which decodes them on its own. Here: frames found in a noisy stream.
+static void test_serial(void) {
+    uint8_t f[64], s[8000]; int n = 0, sent = 0, got = 0; crsf_stream_t st = {0};
+    for (int k = 0; k < 40; k++) {
+        const int junk = rand() % 20; for (int i = 0; i < junk; i++) s[n++] = (uint8_t)rand();
+        uint8_t b[60]; const int len = rand() % 58 + 1; for (int i = 0; i < len; i++) b[i] = (uint8_t)rand();
+        const int m = frame_crsf(0x08, b, len, f); memcpy(s + n, f, (size_t)m); n += m; sent++;
+        for (int i = 0; i < 64; i++) s[n++] = 0xFF;       // enough to end any false start
+    }
+    for (int i = 0; i < n; i++) got += crsf_byte(&st, s[i]) > 0;
+    check(got == sent, "CRSF frames found between random bytes");
+}
+static void print_frame(const char *name, const uint8_t *f, int n) { printf("%s ", name); for (int i = 0; i < n; i++) printf("%02x", f[i]); printf("\n"); }
+static int print_frames(void) {
+    uint16_t ch[16]; for (int k = 0; k < 16; k++) ch[k] = (uint16_t)(172 + k * 109); const link_info_t l = {-73, 97, 8, 27, 3}; uint8_t f[80], seq = 7;
+    print_frame("crsf", f, frame_channels(ch, &l, f)); print_frame("link", f, frame_link(&l, f)); print_frame("sbus", f, frame_sbus(ch, true, false, false, f)); print_frame("sbusfs", f, frame_sbus(ch, false, true, false, f));
+    print_frame("dji", f, frame_sbus(ch, false, false, true, f)); print_frame("sumd", f, frame_sumd(ch, false, f)); print_frame("mavrc", f, mavlink_channels(&seq, 255, 1, ch, f)); print_frame("mavradio", f, mavlink_radio(&seq, 255, &l, 80, f)); return 0;
+}
+int main(int argc, char **argv) {
+    (void)argv; if (argc > 1) return print_frames();
     srand(3); wave_turn(table, 32, 0, 0, 0, 0, false);
-    test_telemetry(); test_checksum(); test_channels(); test_lora(true); test_lora(false); test_flrc();
+    test_telemetry(); test_checksum(); test_channels(); test_serial(); test_lora(true); test_lora(false); test_flrc();
     printf(failed ? "%d FAILED\n" : "all passed\n", failed); return failed != 0;
 }

@@ -120,9 +120,12 @@ static void clean_noise_table(int rms) {
 }
 int dsps_add_s16_aes3(const int16_t *,const int16_t *,int16_t *,int,int,int,int,int);
 static void clean_disturb(int16_t *x, int n) {
-    uint32_t s=0; for (int i=0; i<2*n; i+=32) s+=abs(x[i]);
-    if ((int)(s*16/n) < clean_low) clean_low=(int)(s*16/n);
-    clean_sig+=((int)(s*16/n)-(int)clean_sig)/16;              // mean |I|, (2n/32 values) * 16 / n
+    static uint8_t turn;
+    if (!(++turn&3)) {                                         // only for the answer to TXNOISE: every fourth recording is enough
+        uint32_t s=0; for (int i=0; i<2*n; i+=32) s+=abs(x[i]);
+        if ((int)(s*16/n) < clean_low) clean_low=(int)(s*16/n);
+        clean_sig+=((int)(s*16/n)-(int)clean_sig)/16;          // mean |I|, (2n/32 values) * 16 / n
+    }
     if (clean_down) for (int i=0; i<2*n; i++) x[i]=(int16_t)(x[i]>>clean_down);
     if (!clean_ntab || (!clean_noise && !clean_burst_us)) return;
     if (rp->slow) return;

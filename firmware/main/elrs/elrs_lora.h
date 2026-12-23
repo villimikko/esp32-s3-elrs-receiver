@@ -6,6 +6,7 @@
 #define ELRS_LORA_H
 #include <stdint.h>
 #include <stdbool.h>
+void elrs_lora_fft_init(void);          // S3 only: the table of the int16 FFT, 256 bytes; once at start
 
 #define ELRS_FS_IN        16000000.0f
 #define ELRS_BW           812500.0f

@@ -27,7 +27,8 @@
 #include "rx_lo.h"
 #include "esp_rom_sys.h"
 #include "ring_capture.h"
-#define ring_capture_run(config, result) (memset((result), 0, sizeof *(result)), (void)((result)->status = RING_FAIL_ARG))   /* not in this build */
+/* The continuous spectrum and I/Q modes need all three banks and core 1 for themselves; the ELRS decoder uses both. They are not in this build:
+ * ring_capture.c and s3_core1.S would take 41 KB of DRAM, 4.6 KB of IRAM and 11 KB of heap. Only the bank addresses are used here. */
 
 /* Vendor S3 adctrig uses the 64 KiB aperture at 0x3fcd0000 (MAC_DUMP_USAGE=4).
  * The continuous ring also uses the two banks below it. Keep all three, in
@@ -159,6 +160,8 @@ extern void rom_dac_rate_set(unsigned);
 static bool probe_capture;
 #endif
 static int64_t combo_adc_time;
+static void core_nap(int64_t t);                // elrs_cmd.h
+static bool acquire_nap;                        // sleep while recording
 extern int phy_get_rssi(void);
 extern int phy_get_noise_floor(void);
 static bool acquire_iq(unsigned n, unsigned divider, unsigned *capture_us) {
@@ -201,6 +204,7 @@ static bool acquire_iq(unsigned n, unsigned divider, unsigned *capture_us) {
     combo_adc_time = esp_timer_get_time();
     REG_WRITE(0x60033d5c, ctrl | (1u << 19));
     REG_WRITE(0x60033d5c, ctrl);
+    if (acquire_nap) core_nap(combo_adc_time + n / 16);        /* the recording stops by itself */
     while (!(REG_READ(0x60033d5c) & (1u << 18)) && esp_timer_get_time() - start < 20000) {}
     bool done = (REG_READ(0x60033d5c) & (1u << 18)) != 0;
     uint32_t elapsed = esp_timer_get_time() - start;
@@ -316,54 +320,8 @@ static bool elrs_ring_capture(int8_t *dst, unsigned max_pairs, unsigned *n_out, 
 #include "../esp32/elrs_setup.h"
 #include "../esp32/elrs_cmd.h"
 
-/* Continuous modes (ring_capture.c). Reports end with one text line:
- * <TAG> status detail units pairs elapsed_us late_max work_max_cycles
- *       frames drops abandoned ffts stopped_by_host */
-static void ring_report(const char *tag, const ring_result_t *r) {
-    char h[224];
-    snprintf(h, sizeof(h),
-             "%s %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu64 " %" PRIu64 " %" PRIu32 " %" PRIu32 " %" PRIu32
-             " %" PRIu32 " %" PRIu32 " %" PRIu32 " %u\n",
-             tag, r->status, r->detail, r->units, r->pairs, r->elapsed_us, r->late_max, r->work_max,
-             r->frames, r->drops, r->abandoned, r->ffts, (unsigned)r->stopped_by_host);
-    reply(h);
-}
-/* RINGCAP payload: "RINGDATA units rate_hz n0 n1 n2 crc32\n", then the units'
- * raw 32-bit IQ words back to back (gapless), then the RINGCAP report. */
-static void ring_send_capture(const ring_result_t *r, unsigned rate) {
-    uint32_t crc = 0;
-    for (unsigned u = 0; u < r->units; u++) {
-        const uint32_t *p = ring_capture_bank(r->cap[u].bank);
-        unsigned first = r->cap[u].first, n = r->cap[u].count, head = RING_PAIRS - first;
-        if (head > n) head = n;
-        crc = esp_rom_crc32_le(crc, (const uint8_t *)(p + first), head * 4);
-        crc = esp_rom_crc32_le(crc, (const uint8_t *)p, (n - head) * 4);
-    }
-    char h[128];
-    snprintf(h, sizeof(h), "RINGDATA %" PRIu32 " %u %" PRIu32 " %" PRIu32 " %" PRIu32 " %08" PRIx32 "\n",
-             r->units, ring_capture_rate_hz(rate), r->cap[0].count, r->units > 1 ? r->cap[1].count : 0,
-             r->units > 2 ? r->cap[2].count : 0, crc);
-    reply(h);
-    for (unsigned u = 0; u < r->units; u++) {
-        const uint32_t *p = ring_capture_bank(r->cap[u].bank);
-        unsigned first = r->cap[u].first, n = r->cap[u].count, head = RING_PAIRS - first;
-        if (head > n) head = n;
-        (void)send_bytes(p + first, head * 4);
-        if (n > head) (void)send_bytes(p, (n - head) * 4);
-    }
-}
 static bool ring_command(const char *line) {
-    unsigned ms, rate, stride, upf, mode, units, nfft, sflag = 0, n;
-    char extra;
-    int k;
-    if (!strcmp(line, "DUAL?")) {
-        char h[48];
-        snprintf(h, sizeof(h), "DUAL %u %u\n",
-                 (unsigned)ring_capture_dual_active() * (ring_capture_assist ? 1u : 2u),
-                 (unsigned)ring_capture_core1_alive());
-        reply(h);
-        return true;
-    }
+    static const char *const gone[] = {"RING ", "RINGCAP ", "SPEC ", "SPECINFO?", "IQS ", "DUAL", "ASSIST?", "DC"};
     if (!strncmp(line, "FOFS ", 5)) {
         /* +-1 MHz covers every frequency between whole-MHz FREQ steps. */
         int off;
@@ -377,177 +335,19 @@ static bool ring_command(const char *line) {
         reply("OK\n");
         return true;
     }
-    if (!strcmp(line, "DC?")) {
-        char h[16];
-        snprintf(h, sizeof(h), "DC %u\n", ring_capture_dc_mode);
-        reply(h);
-        return true;
-    }
-    if (sscanf(line, "DC %u %c", &n, &extra) == 1 && n < 2) {
-        ring_capture_dc_mode = n;
-        reply("OK\n");
-        return true;
-    }
-    if (!strcmp(line, "ASSIST?")) {
-        char h[48];
-        snprintf(h, sizeof(h), "ASSIST %u %" PRIu32 "\n", (unsigned)ring_capture_assist,
-                 ring_capture_c0_blocks);
-        reply(h);
-        return true;
-    }
-    if (sscanf(line, "DUAL %u %c", &n, &extra) == 1 && n < 3) {
-        ring_capture_set_dual(n != 0);
-        ring_capture_assist = n == 1;
-        reply("OK\n");
-        return true;
-    }
-    ring_config_t c = {0};
-    char start_reply[96] = {0};
-    const char *tag;
-    bool usb = burst_serial_port() == BURST_SERIAL_USB;
-    if (!strcmp(line, "SPECINFO?")) {
-        /* Worker profiles include 512 bins; retain the staged fallback when
-         * the worker is unavailable or explicitly disabled. */
-        if (ring_capture_dual_active())
-            reply(
-                "SPECINFO {\"continuous\":true,\"transports\":[\"USB\"],\"profiles\":["
-                "[16000000,6,256,2,1],[16000000,6,512,2,2],[16000000,6,1024,2,4],[16000000,6,2048,3,7],"
-                "[40000000,1,256,5,3],[40000000,1,512,5,5],[40000000,1,1024,5,9],[40000000,1,2048,7,17],"
-                "[80000000,0,256,10,6],[80000000,0,512,12,10],[80000000,0,1024,14,16],[80000000,0,2048,14,30]]}\n");
-        else
-            reply(
-                "SPECINFO {\"continuous\":true,\"transports\":[\"USB\"],\"profiles\":["
-                "[16000000,6,256,4,2],[16000000,6,512,6,3],[16000000,6,1024,8,4],[16000000,6,2048,6,8],"
-                "[40000000,1,256,12,4],[40000000,1,512,12,6],[40000000,1,1024,18,10],[40000000,1,2048,10,20],"
-                "[80000000,0,256,48,8],[80000000,0,512,32,12],[80000000,0,1024,24,16],[80000000,0,2048,16,24]]}\n");
-        return true;
-    }
     if (!strcmp(line, "RINGINFO?")) {
-        /* The ring reserves 192 KiB of SRAM; report what the heap kept. */
         char h[96];
         snprintf(h, sizeof(h), "RINGINFO %u %u %u %u\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                  (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT), RING_BANKS, RING_THRESHOLD);
         reply(h);
         return true;
     }
-    if (sscanf(line, "RING %u %u %c", &ms, &rate, &extra) == 2) {
-        c.mode = RING_MODE_STATS;
-        c.rate = rate;
-        c.duration_ms = ms;
-        tag = "RING";
-        if (rate != 0 && rate != 1 && rate != 6) {
-            reply("ERR rate\n");
+    for (unsigned i = 0; i < sizeof gone / sizeof *gone; i++)
+        if (!strncmp(line, gone[i], strlen(gone[i]))) {
+            reply("ERR not in this build\n");
             return true;
         }
-        if ((!ms && !usb) || ms > 86400000u) {
-            reply("ERR args\n");
-            return true;
-        }
-    } else if (sscanf(line, "RINGCAP %u %u %c", &units, &rate, &extra) == 2) {
-        c.mode = RING_MODE_CAPTURE;
-        c.rate = rate;
-        c.capture_units = units;
-        tag = "RINGCAP";
-        if (rate != 0 && rate != 1 && rate != 6) {
-            reply("ERR rate\n");
-            return true;
-        }
-        if (!units || units > RING_BANKS) {
-            reply("ERR args\n");
-            return true;
-        }
-    } else if (!strncmp(line, "SPEC ", 5) &&
-               (k = sscanf(line, "SPEC %u %u %u %u %u %u %u %c", &ms, &stride, &upf, &mode, &rate, &nfft,
-                           &sflag, &extra)) >= 4 &&
-               k <= 7) {
-        /* Optional 5th field: rate code 6 = 16, 1 = 40, 0 = 80 Msps (default 16). */
-        if (k == 4) rate = 6;
-        if (k < 6) nfft = 256;
-        if (!ring_capture_valid_nfft(nfft)) {
-            reply("ERR nfft\n");
-            return true;
-        }
-        if (rate != 0 && rate != 1 && rate != 6) {
-            reply("ERR rate\n");
-            return true;
-        }
-        c.mode = RING_MODE_SPEC;
-        c.rate = rate;
-        c.nfft = nfft;
-        c.duration_ms = ms;
-        c.stride = stride;
-        c.units_per_frame = upf;
-        c.max_hold = mode == 1;
-        c.stats = k >= 7 && sflag;
-        tag = "SPECEND";
-        if (!usb) {
-            reply("ERR transport\n");
-            return true;
-        }
-        if (!stride || stride > 64 || !upf || upf > 1000 || mode > 1 || sflag > 1 || ms > 86400000u) {
-            reply("ERR args\n");
-            return true;
-        }
-        snprintf(start_reply, sizeof(start_reply), "SPEC %u %u %u %u\n", nfft, ring_capture_rate_hz(rate),
-                 RING_THRESHOLD, frequency_mhz);
-    } else if (!strncmp(line, "IQS ", 4)) {
-        /* IQS ms dec bits rate [shift] [mode]: continuous decimated IQ (IQS1 frames).
-         * mode 0: FIR at 0 Hz IF; mode 2: +fs/4 shift first (LO tuned fs/4 below).
-         * Default shift scales the 15-bit FIR output to the requested bits. */
-        unsigned f[6];
-        int kk = burst_parse_uints(line + 4, f, 6);
-        if (kk < 4) {
-            reply("ERR args\n");
-            return true;
-        }
-        ms = f[0];
-        stride = f[1];
-        nfft = f[2];
-        rate = f[3];
-        upf = kk >= 5 ? f[4] : nfft < 15u ? 15u - nfft : 0u;
-        mode = kk >= 6 ? f[5] : 0;
-        if (mode != 0 && mode != 2) {
-            reply("ERR mode\n");
-            return true;
-        }
-        if (rate != 0 && rate != 1 && rate != 6) {
-            reply("ERR rate\n");
-            return true;
-        }
-        if (!usb) {
-            reply("ERR transport\n");
-            return true;
-        }
-        if (stride < 64 || stride > 1024 || (stride & (stride - 1)) ||
-            (nfft != 4 && nfft != 8 && nfft != 16) || upf > 24 || ms > 86400000u) {
-            reply("ERR args\n");
-            return true;
-        }
-        c.mode = RING_MODE_IQ;
-        c.rate = rate;
-        c.duration_ms = ms;
-        c.iq_dec = stride;
-        c.iq_bits = nfft;
-        c.iq_shift = upf;
-        c.iq_rot = mode == 2;
-        tag = "IQSEND";
-        snprintf(start_reply, sizeof(start_reply), "IQS %u %u %u %u %u %u\n", ring_capture_rate_hz(rate),
-                 stride, nfft, upf, mode, frequency_mhz);
-    } else
-        return false;
-    ring_result_t r;
-    prepare_rx();
-    if (!gain_applied) {
-        reply("ERR gain\n");
-        return true;
-    }
-    if (start_reply[0]) reply(start_reply);
-    rx_filter_apply();
-    ring_capture_run(&c, &r);
-    rx_filter_restore();
-    if (c.mode == RING_MODE_CAPTURE && !r.status) ring_send_capture(&r, rate);
-    ring_report(tag, &r);
-    return true;
+    return false;
 }
 
 #define BURST_ID       "S3SDR"
@@ -581,7 +381,7 @@ static void handle_command(char *line) {
 #if CONFIG_ESP_SDR_UART_ENABLED
               "DUALSERIAL "
 #endif
-              "TUNEEXT RX40 RX16 LPFANA GAIN HWAGC IQ8 RING SPEC SPECN SPECCAPS SPECSTAT DCT\n");
+              "TUNEEXT RX40 RX16 LPFANA GAIN HWAGC IQ8\n");
     } else if (sscanf(line, "BANDWIDTH %u %c", &n, &extra) == 1 &&
                (!n || (n >= RX_BANDWIDTH_MIN && n <= RX_BANDWIDTH_MAX))) {
         rx_filter = rx_bandwidth_dcap(n);
@@ -641,7 +441,7 @@ void app_main(void) {
     (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
     ESP_ERROR_CHECK(usb_serial_jtag_driver_uninstall());
     burst_serial_init();
-    ring_capture_init();
+    elrs_lora_fft_init();
     {
         frequency_mhz=2440; gain_mode=GAIN_MANUAL; gain_code=63; rx_ready=false;
         prepare_rx();

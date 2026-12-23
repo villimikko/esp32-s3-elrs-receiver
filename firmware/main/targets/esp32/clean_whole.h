@@ -72,6 +72,7 @@ static inline __attribute__((always_inline)) bool clean_capture_whole(void) {
         while (elrs_vec_stage23_part(&f,WHOLE_S1+2,0,a4/4-1,WHOLE_Q,100)) WHOLE_CHECK();
     }
     whole_st.us_a=(int)(esp_timer_get_time()-t0);
+    if (running) core_nap(t0+WHOLE_STOP/16);                        // awake again 25 us before; the recording may go on for 75 us after
     while (running) { WHOLE_CHECK(); if (esp_timer_get_time()-t0>2500) { why=4; goto tokens; } }
     if (total>WHOLE_LIMIT) { why=5; goto tokens; }
     if (whole_find(b,true)!=end) { why=6; goto tokens; }

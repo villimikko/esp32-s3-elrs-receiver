@@ -1384,6 +1384,7 @@ void elrs_lora_fft_profile(unsigned us[4]) {
     us[0] = t1 - t0; us[1] = t2 - t1; us[2] = t3 - t2; us[3] = t4 - t3; (void)r;
 }
 #ifdef ELRS_SC16
+void elrs_lora_fft_init(void) { if (!dsps_fft_w_table_sc16 || dsps_fft_w_table_sc16_size < 128) dsps_fft2r_init_sc16(sc_tab, 128); }
 void elrs_lora_sc16_profile(unsigned us[2]) {
     mem_init(); make_refs(6);
     cf *y = ch_buf; for (int k = 0; k < 256; k++) { y[k].r = (float)(k & 7) * 0.1f; y[k].i = (float)(k % 5) * 0.1f; }
