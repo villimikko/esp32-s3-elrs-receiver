@@ -5,6 +5,7 @@
 #include "turnaround.h"
 static const int lead500 = 860;          // us before a 500 Hz reply
 static int flrc_lead = 1900, flrc_early = 500;       // us before an FLRC reply: samples and radio setup; extra time for the planning
+static bool team_selected(void);
 static bool data_busy(void);             // serial_port.h: more telemetry is waiting or will come
 static int slow_lead(void); static bool slow_prepare(const uint8_t pkt[8], int32_t slot);        // slow_reply.h
 static struct {
@@ -61,6 +62,7 @@ static bool combo_slot(int64_t ref, int32_t nref, int index) {
         }
     }
     if (combo.rf && combo.inhibited) return false;
+    if (!team_selected()) return false;             // team race: only the chosen vehicle answers
     if (combo.after) return false;
     if (combo.rx.rssi && (uint32_t)(now>>10)-combo.rx.rssi_ms>RSSI_BREAK_MS) return false;      // frequent replies: a short break every 2 s for a usable RSSI
     const int denom=combo.rx.denom;

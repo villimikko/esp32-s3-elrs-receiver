@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // All channels of an 8-byte control packet, like ExpressLRS 4.0 (OTA.cpp), in CRSF units: 172 = 988 us, 992 = 1500 us, 1811 = 2012 us. Channels 1 to 4 are
 // in every packet, 5 is the arm switch, the others take turns: "Hybrid" mode names the switch in the packet, "Wide" mode takes it from the slot number.
-// Also builds on a PC (tests/).
+// Full modes have 13-byte packets with 8, 12 or 16 channels. Also builds on a PC (tests/).
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -24,4 +24,17 @@ static int channels_unpack(const uint8_t p[8], uint8_t slot, bool hybrid, uint16
         ch[5 + k] = (uint16_t)channel_part(s & 63, 63);
     }
     return -1;
+}
+// 13-byte packet. sixteen: all 16 channels in turns; otherwise 1 to 4 always and 5 to 8 or 9 to 12. Arm switch: bit 7 of the first byte. Returns the power code.
+static int channels_full(const uint8_t p[13], bool sixteen, uint16_t ch[CHANNELS]) {
+    const int aux = p[0] >> 6 & 1, low = sixteen && aux ? 8 : 0, high = sixteen ? low + 4 : aux ? 8 : 4;
+    uint64_t a = 0, b = 0; for (int i = 0; i < 5; i++) { a |= (uint64_t)p[1 + i] << (8 * i); b |= (uint64_t)p[6 + i] << (8 * i); }
+    for (int c = 0; c < 4; c++) { ch[low + c] = (uint16_t)((a >> (10 * c) & 1023) << 1); ch[high + c] = (uint16_t)((b >> (10 * c) & 1023) << 1); }
+    if (!sixteen) ch[13] = p[0] & 128 ? 1792 : 191;
+    return (p[0] >> 3 & 7) + 1;
+}
+// Team race: several vehicles on one key, a switch chooses which one listens. Position 0: off, else 1, 2, 3, middle, 4, 5, 6 as in the menu.
+static int team_position(int v) {
+    if (v > 992 - 68 && v < 992 + 68) return 4;
+    const int n = v <= 191 ? 0 : v >= 1792 ? 5 : (v - 191) * 6 / 1602; return n < 3 ? n + 1 : n + 2;
 }

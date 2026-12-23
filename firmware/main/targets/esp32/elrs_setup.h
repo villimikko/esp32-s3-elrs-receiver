@@ -65,10 +65,16 @@ static int elrs_uid_from_text(const char *in, uint8_t uid[6]) {
     return 0;
 }
 
+// Where a key received in bind mode goes, as in ELRS: 0 stays, 1 until power-off, 2 on loan (the old key comes back with "Return Model"), 3 no binding by radio.
+static uint8_t bind_store;
+static RTC_NOINIT_ATTR struct { uint32_t magic; uint8_t uid[8]; } bind_volatile;
+#define BIND_MAGIC 0xB14D0E15u
 static bool elrs_uid_load(uint8_t uid[6]) {
     nvs_handle_t h; size_t len = 6;
+    if (bind_volatile.magic == BIND_MAGIC && esp_reset_reason() != ESP_RST_POWERON) { memcpy(uid, bind_volatile.uid, 6); return true; }
     if (nvs_open("elrs", NVS_READONLY, &h) != ESP_OK) return false;
-    bool ok = nvs_get_blob(h, "uid", uid, &len) == ESP_OK && len == 6;
+    bool ok = nvs_get_blob(h, "uidloan", uid, &len) == ESP_OK && len == 6;
+    if (!ok) { len = 6; ok = nvs_get_blob(h, "uid", uid, &len) == ESP_OK && len == 6; }
     nvs_close(h);
     return ok;
 }
@@ -80,6 +86,25 @@ static bool elrs_uid_store(const uint8_t *uid) {   /* NULL = erase */
     if (e == ESP_OK) e = nvs_commit(h);
     nvs_close(h);
     return e == ESP_OK;
+}
+static bool elrs_on_loan(void) { nvs_handle_t h; size_t len = 0; if (nvs_open("elrs", NVS_READONLY, &h) != ESP_OK) return false; const bool y = nvs_get_blob(h, "uidloan", NULL, &len) == ESP_OK; nvs_close(h); return y; }
+static void elrs_loan_end(void) { nvs_handle_t h; bind_volatile.magic = 0; if (nvs_open("elrs", NVS_READWRITE, &h) != ESP_OK) return; nvs_erase_key(h, "uidloan"); nvs_commit(h); nvs_close(h); }
+// Bind mode: 50 Hz on the SYNC channel, fixed checksum start and direction. The radio's "Bind" sends its key there. A restart leads in and out.
+static bool bind_run; static volatile bool bind_got; static uint8_t bind_uid[6]; static int64_t bind_end;
+static RTC_NOINIT_ATTR uint32_t bind_flag;
+static void bind_start(void) { bind_flag = BIND_MAGIC; esp_restart(); }
+static bool bind_wanted(void) { const bool y = bind_flag == BIND_MAGIC && esp_reset_reason() == ESP_RST_SW; bind_flag = 0; return y; }
+static void bind_packet(const uint8_t *p) {        // from the decoder; p: a checked 8-byte packet
+    if (bind_got || (p[1] & 127) != 1 || p[2] != 9) return;
+    bind_uid[0] = bind_uid[1] = 0; memcpy(bind_uid + 2, p + 3, 4); __asm__ volatile("memw" ::: "memory"); bind_got = true;
+}
+static void bind_poll(void) {
+    if (!bind_got) { if (esp_timer_get_time() > bind_end) { ELRS_REPLY("TXS bind nothing heard\n"); vTaskDelay(20); esp_restart(); } return; }
+    bool ok = true;
+    if (bind_store == 1) { memcpy(bind_volatile.uid, bind_uid, 6); bind_volatile.magic = BIND_MAGIC; }
+    else if (bind_store == 2) { nvs_handle_t h; ok = nvs_open("elrs", NVS_READWRITE, &h) == ESP_OK; if (ok) { ok = nvs_set_blob(h, "uidloan", bind_uid, 6) == ESP_OK && nvs_commit(h) == ESP_OK; nvs_close(h); } }
+    else { elrs_loan_end(); ok = elrs_uid_store(bind_uid); }
+    ELRS_REPLY(ok ? "TXS bind done\n" : "TXS bind not saved\n"); vTaskDelay(20); esp_restart();
 }
 static void elrs_set_setup_flag(uint8_t v) {
     nvs_handle_t h;
@@ -241,11 +266,12 @@ static bool elrs_setup_command(const char *line) {
         else ELRS_REPLY("BIND none\n");
         return true;
     }
-    if (!strcmp(line, "BIND -")) { ELRS_REPLY(elrs_uid_store(NULL) ? "OK cleared\n" : "ERR nvs\n"); return true; }
+    if (!strcmp(line, "BIND -")) { elrs_loan_end(); ELRS_REPLY(elrs_uid_store(NULL) ? "OK cleared\n" : "ERR nvs\n"); return true; }
+    if (!strcmp(line, "BINDMODE")) { ELRS_REPLY("OK bind mode for 60 s\n"); vTaskDelay(20); bind_start(); }
     if (!strncmp(line, "BIND ", 5)) {
         uint8_t u[6]; int k = elrs_uid_from_text(line + 5, u);
         if (k < 0) { ELRS_REPLY("ERR phrase\n"); return true; }
-        if (!elrs_uid_store(u)) { ELRS_REPLY("ERR nvs\n"); return true; }
+        elrs_loan_end(); if (!elrs_uid_store(u)) { ELRS_REPLY("ERR nvs\n"); return true; }
         ELRS_REPLY("OK %s uid=%02x%02x%02x%02x%02x%02x\n", k ? "raw" : "phrase", u[0], u[1], u[2], u[3], u[4], u[5]);
         return true;
     }

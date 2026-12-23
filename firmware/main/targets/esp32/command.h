@@ -61,10 +61,11 @@ static bool combo_command(const char *line) {
 
 static void combo_link_start(void) {
     uint8_t u[6];
-    out_load(); ser_start();
-    if (!elrs_uid_load(u)) return;
+    out_load(); ser_start(); bind_run=bind_wanted();
+    if (bind_run) { const uint8_t k[6]={0,0,0,0,4,4}; memcpy(u,k,6); bind_end=esp_timer_get_time()+60000000; ELRS_REPLY("TXS bind mode\n"); }       // gives ELRS' checksum start for binding
+    else if (!elrs_uid_load(u)) return;
     memset(&combo,0,sizeof combo);
-    model_load();
+    model_load(); if (bind_run) rate_force=21;
     prep_chirps();
     combo.active=true; combo.u4=u[4]; combo.rf=true;
     combo.deadline=0x7fffffffffffffffLL;

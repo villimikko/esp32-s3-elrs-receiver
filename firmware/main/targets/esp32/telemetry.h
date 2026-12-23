@@ -56,8 +56,9 @@ static bool frame_crc(const uint8_t p[8], unsigned seed) {
 }
 
 // Uplink data (the radio's Lua script asks the receiver questions): confirm each piece as an ELRS receiver does, by flipping a
-// bit in our replies. The contents are not used. Without this the transmitter keeps asking and stays at telemetry ratio 1:2.
+// bit in our replies. Without this the transmitter keeps asking and stays at telemetry ratio 1:2.
 // Whole messages go to the serial port and the settings menu (serial_port.h). While one waits there, the next is not confirmed, so the radio repeats it.
+static uint8_t full_packet[13];         // 13-byte modes: the packet as it came (elrs_cmd.h)
 static uint8_t ul_msg[72]; static volatile int ul_len; static int ul_at;
 static void uplink_data(history_t *h, unsigned index, const uint8_t *piece, int size) {
     if (ul_len && index != UL_RESYNC) return;
@@ -97,7 +98,9 @@ static void record_frame(history_t *h, const uint8_t p[8], int32_t slot, int64_t
     }
     if (h->denom && h->denom <= 16) { clean_pos[slot & (h->denom - 1)]++; if (type == 2) clean_pos[16]++; }
     if (type == 3) return;
-    if (type == 1) { if (!h->ul_next) h->ul_next = 1; uplink_data(h, p[1] & 127, p + 2, rp->nb == 8 ? 5 : 0); }
+    if (type == 1) { if (!h->ul_next) h->ul_next = 1; uplink_data(h, p[1] & 127, rp->nb == 13 ? full_packet + 1 : p + 2, rp->nb == 13 ? 10 : 5);
+        // MAVLink link: data goes up all the time, and those packets carry the confirmation of our data too
+        if (h->mavlink) { h->dl_ack = p[1] >> 7; h->dl_ack_valid = true; h->rc_slot = slot; h->rc_time = stamp; h->rc_count++; } }
     int advance = slot - h->last_slot;
     h->valid = (advance >= 64 ? 0 : h->valid << advance) | 1;
     h->last_slot = slot;

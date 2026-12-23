@@ -7,6 +7,7 @@
 #include "elrs_wave.h"
 #include "crsf_frame.h"
 #include "serial_frames.h"
+#include "receiver_menu.h"
 static void data_next(void) { data_demo(); }
 #include <complex.h>                    // last: its I would clash with a name in the decoder
 
@@ -150,15 +151,54 @@ static void test_serial(void) {
     for (int i = 0; i < n; i++) got += crsf_byte(&st, s[i]) > 0;
     check(got == sent, "CRSF frames found between random bytes");
 }
+// 13-byte packets, packed here as ELRS does: every channel must come back within one step of 2, in turns of 4.
+static void test_full(void) {
+    int bad = 0;
+    for (int run = 0; run < 2000; run++) {
+        uint16_t v[16], ch[16] = {0}; for (int k = 0; k < 16; k++) v[k] = (uint16_t)(rand() % 1985);
+        const bool sixteen = run & 1; const int arm = rand() & 1, power = rand() % 8 + 1;
+        for (int aux = 0; aux < 2; aux++) {
+            uint8_t p[13] = {(uint8_t)(arm << 7 | aux << 6 | (power - 1) << 3)}; const int low = sixteen && aux ? 8 : 0, high = sixteen ? low + 4 : aux ? 8 : 4;
+            for (int c = 0; c < 8; c++) for (int b = 0; b < 10; b++) if ((v[c < 4 ? low + c : high + c - 4] >> 1) >> b & 1) { const int at = (c < 4 ? 8 : 48) + 10 * (c & 3) + b; p[at / 8] |= (uint8_t)(1 << (at & 7)); }
+            bad += channels_full(p, sixteen, ch) != power;
+        }
+        for (int k = 0; k < (sixteen ? 16 : 12); k++) bad += ch[k] != (v[k] & ~1);
+        if (!sixteen) bad += (ch[13] > 992) != arm;
+    }
+    check(!bad, "8, 12 and 16 channels in 13-byte packets");
+    static const int in[7] = {191, 511, 831, 992, 1151, 1471, 1792}; bad = 0; for (int k = 0; k < 7; k++) bad += team_position(in[k]) != k + 1;
+    check(!bad, "team race positions");
+}
+// The settings menu, asked as the radio's script does. Values: 100 + id, or in range; menu.py reads the printed entries.
+static int menu_values[M_END], menu_n; static uint8_t menu_out_f[64];
+static int menu_get(int id) { return menu_values[id]; }
+static bool menu_hidden(int id) { return id == M_TARGET; }
+static bool menu_set(int id, int v) { menu_values[id] = v; return true; }
+static void menu_send(const uint8_t *f, int n) { memcpy(menu_out_f, f, (size_t)n); menu_n = n; }
+static bool ask(uint8_t type, const uint8_t *b, int n) {
+    uint8_t c[60] = {0xEC, 0xEA}, f[64]; memcpy(c + 2, b, (size_t)n); const int len = frame_crsf(type, c, n + 2, f); menu_n = 0; menu_message(f, len);
+    return menu_n > 5 && menu_n <= 64 && menu_out_f[1] == menu_n - 2 && menu_out_f[3] == 0xEA && menu_out_f[4] == 0xEC && crsf_crc8(menu_out_f + 2, (unsigned)menu_n - 3) == menu_out_f[menu_n - 1];
+}
+static void print_menu(void) {
+    for (int k = 0; k < M_END; k++) menu_values[k] = menu[k].lo; menu_values[M_MODEL] = 7;
+    uint8_t none[1] = {0}; if (ask(0x28, none, 0)) { printf("device "); for (int i = 5; i < menu_n - 1; i++) printf("%02x", menu_out_f[i]); printf("\n"); }
+    for (int round = 0; round < 2; round++) for (int id = 0; id < M_END; id++) {
+        printf("entry%d_%d ", round, id); int left = 1;
+        for (uint8_t part = 0; left && part < 9; part++) { const uint8_t q[2] = {(uint8_t)id, part}; if (!ask(0x2C, q, 2) || menu_out_f[5] != id) { printf("??"); break; } left = menu_out_f[6]; for (int i = 7; i < menu_n - 1; i++) printf("%02x", menu_out_f[i]); }
+        printf("\n");
+        if (!round && id && menu[id].type != T_COMMAND) { const int v = menu[id].hi; const uint8_t w[3] = {(uint8_t)id, (uint8_t)(menu[id].type == T_U16 ? v >> 8 : v), (uint8_t)v}; ask(0x2D, w, menu[id].type == T_U16 ? 3 : 2); const uint8_t over[2] = {(uint8_t)id, (uint8_t)(v + 1)}; if (v < 255) ask(0x2D, over, 2); }
+    }
+    const uint8_t click[2] = {M_BIND, 1}, query[2] = {M_BIND, 6}; ask(0x2D, click, 2); printf("bind %d", menu_step); ask(0x2D, query, 2); printf("%d\n", menu_step);
+}
 static void print_frame(const char *name, const uint8_t *f, int n) { printf("%s ", name); for (int i = 0; i < n; i++) printf("%02x", f[i]); printf("\n"); }
 static int print_frames(void) {
     uint16_t ch[16]; for (int k = 0; k < 16; k++) ch[k] = (uint16_t)(172 + k * 109); const link_info_t l = {-73, 97, 8, 27, 3}; uint8_t f[80], seq = 7;
-    print_frame("crsf", f, frame_channels(ch, &l, f)); print_frame("link", f, frame_link(&l, f)); print_frame("sbus", f, frame_sbus(ch, true, false, false, f)); print_frame("sbusfs", f, frame_sbus(ch, false, true, false, f));
+    print_frame("crsf", f, frame_channels(ch, &l, false, f)); print_frame("crsf16", f, frame_channels(ch, &l, true, f)); print_menu(); print_frame("link", f, frame_link(&l, f)); print_frame("sbus", f, frame_sbus(ch, true, false, false, f)); print_frame("sbusfs", f, frame_sbus(ch, false, true, false, f));
     print_frame("dji", f, frame_sbus(ch, false, false, true, f)); print_frame("sumd", f, frame_sumd(ch, false, f)); print_frame("mavrc", f, mavlink_channels(&seq, 255, 1, ch, f)); print_frame("mavradio", f, mavlink_radio(&seq, 255, &l, 80, f)); return 0;
 }
 int main(int argc, char **argv) {
     (void)argv; if (argc > 1) return print_frames();
     srand(3); wave_turn(table, 32, 0, 0, 0, 0, false);
-    test_telemetry(); test_checksum(); test_channels(); test_serial(); test_lora(true); test_lora(false); test_flrc();
+    test_telemetry(); test_checksum(); test_channels(); test_serial(); test_full(); test_lora(true); test_lora(false); test_flrc();
     printf(failed ? "%d FAILED\n" : "all passed\n", failed); return failed != 0;
 }

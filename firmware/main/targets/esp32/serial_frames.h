@@ -14,10 +14,10 @@ static void pack11(const uint16_t ch[16], uint8_t out[22]) {        // 16 times 
 static int frame_crsf(uint8_t type, const uint8_t *contents, int n, uint8_t *out) {
     out[0] = 0xC8; out[1] = (uint8_t)(n + 2); out[2] = type; memcpy(out + 3, contents, (size_t)n); out[n + 3] = crsf_crc8(out + 2, (unsigned)n + 1); return n + 4;
 }
-static int frame_channels(const uint16_t ch[16], const link_info_t *l, uint8_t *out) {      // 12-channel modes: 15 and 16 carry link quality and signal strength
+static int frame_channels(const uint16_t ch[16], const link_info_t *l, bool sixteen, uint8_t *out) {      // unless all 16 are used: 15 and 16 carry link quality and signal strength
     uint16_t c[16]; memcpy(c, ch, sizeof c); uint8_t b[22];
     const int r = l->rssi < -108 ? -108 : l->rssi > -50 ? -50 : l->rssi;
-    c[14] = (uint16_t)scale_to(l->lq * 1023 / 100, 0, 1023, 172, 1811); c[15] = (uint16_t)scale_to((r + 108) * 1023 / 58, 0, 1023, 172, 1811);
+    if (!sixteen) { c[14] = (uint16_t)scale_to(l->lq * 1023 / 100, 0, 1023, 172, 1811); c[15] = (uint16_t)scale_to((r + 108) * 1023 / 58, 0, 1023, 172, 1811); }
     pack11(c, b); return frame_crsf(0x16, b, 22, out);
 }
 static int frame_link(const link_info_t *l, uint8_t *out) {

@@ -21,7 +21,6 @@ static bool model_store(uint8_t m) {
 static float clock_diff;
 #include "outputs.h"
 #include "serial_port.h"
-#include "receiver_menu.h"
 #include "hal/temperature_sensor_ll.h"
 extern int16_t phy_get_tsens_value(void);
 static int chip_temp(void) {                 // inside the chip, in C, with the factory correction

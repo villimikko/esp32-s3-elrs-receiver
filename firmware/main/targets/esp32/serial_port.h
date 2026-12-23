@@ -7,6 +7,7 @@
 #include "soc/gpio_sig_map.h"
 #include "serial_frames.h"
 #include "outputs.h"
+#include "receiver_menu.h"
 enum { SER_CRSF, SER_CRSF_INV, SER_SBUS, SER_SBUS_INV, SER_SUMD, SER_DJI, SER_HOTT, SER_MAVLINK, SER_OFF=255 };       // numbers as in ELRS
 #define SER_PORT UART_NUM_1
 enum { SER_TX=43, SER_RX=44, MAV_BUF=1024, TLM_SLOTS=8 };
@@ -47,14 +48,17 @@ static void data_next(void) {
     }
     portEXIT_CRITICAL(&tlm_mux); if (data_len) ser_dl_msgs++;
 }
-static void menu_message(const uint8_t *m, int len);       // receiver_menu.h
+static bool menu_local; static uint32_t bind_at;            // the question came from the serial port; when to go to bind mode
+static bool team_selected(void) { return team_on; }
+static void ser_bind(const uint8_t *m, int n) { if (n>=8 && m[5]==0x10 && m[6]==1 && !chan_armed && bind_store!=3) bind_at=out_clock()+200; }       // CRSF command "bind"
 static void ser_uplink(void) {                              // a whole message from the radio
     uint8_t m[72]; const int len=ul_len; if (!len) return;
     memcpy(m,ul_msg,sizeof m); __asm__ volatile("memw" ::: "memory"); ul_len=0; ser_ul_msgs++;
+    if (m[0]==0x0E) { if (!chan_armed) { elrs_set_setup_flag(1); vTaskDelay(pdMS_TO_TICKS(500)); esp_restart(); } return; }       // "Enable Rx WiFi" on the radio
     if (m[0]==0xFD) { if (ser_now==SER_MAVLINK && m[1] && m[1]<=len-2) { ser_mav_up+=m[1]; if (ser_open) uart_write_bytes(SER_PORT,m+2,m[1]); } return; }
     const int n=m[1]+2; if (n<4 || n>64 || n>len || crsf_crc8(m+2,(unsigned)n-3)!=m[n-1]) return;
     const bool ext=m[2]>=0x28 && m[2]<=0x96 && n>=6; const uint8_t to=ext ? m[3] : 0;
-    if (ext && (to==0xEC || to==0)) menu_message(m,n);
+    menu_local=false; if (ext && (to==0xEC || to==0)) { if (m[2]==0x32) ser_bind(m,n); else menu_message(m,n); }
     if (to!=0xEC && ser_open && (ser_now==SER_CRSF || ser_now==SER_CRSF_INV)) { m[0]=0xC8; uart_write_bytes(SER_PORT,m,(size_t)n); }
 }
 static void ser_configure(void) {
@@ -81,7 +85,11 @@ static void ser_receive(crsf_stream_t *s) {
             const int len=crsf_byte(s,b[k]); if (!len) continue;
             const uint8_t t=s->b[2]; ser_in_frames++;
             if (t==0x14 || t==0x16) continue;                       // not telemetry (our own, when testing with the loop)
-            if (t>=0x28 && t<=0x96 && len>=6 && s->b[3]==0xEC) menu_message(s->b,len); else tlm_put(s->b,len);
+            if (t==0x32 && s->b[0]==0xEC && (len==6 || len==7) && s->b[4]!=0xC8) {       // ELRS' own short commands from the flight controller, only without a link
+                if (out_lost && s->b[3]=='b' && s->b[4]=='d' && bind_store!=3) bind_at=out_clock()+200;
+                if (out_lost && s->b[3]=='m' && s->b[4]=='m' && len==7) model_store(s->b[5]);
+            } else if (t>=0x28 && t<=0x96 && len>=6 && s->b[3]==0xEC) { menu_local=true; if (t==0x32) ser_bind(s->b,len); else menu_message(s->b,len); }
+            else tlm_put(s->b,len);
         }
     }
 }
@@ -91,14 +99,15 @@ static void ser_run(void *arg) {
         ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(3));
         if (ser_again) { ser_again=false; ser_configure(); in.n=0; }
         ser_uplink();
+        if (bind_at && (int32_t)(out_clock()-bind_at)>=0) { ELRS_REPLY("TXS going to bind mode\n"); vTaskDelay(20); bind_start(); }
         if (!ser_open) continue;
         ser_receive(&in);
         const uint32_t now=out_clock(); const bool lost=out_lost, fresh=ser_packets!=seen; uint8_t f[80]; int n=0; uint16_t ch[16]; const link_info_t l=ser_link;
         if (!lost) ever=true;
         portENTER_CRITICAL(&dual.mux); memcpy(ch,chan,sizeof ch); portEXIT_CRITICAL(&dual.mux);
         switch (ser_now) {
-        case SER_CRSF: case SER_CRSF_INV:                           // channels with every packet, nothing when packets stop: that is CRSF's failsafe
-            if (fresh) n=frame_channels(ch,&l,f);
+        case SER_CRSF: case SER_CRSF_INV:                       // channels with every packet, nothing when packets stop: that is CRSF's failsafe
+            if (fresh) n=frame_channels(ch,&l,rp->nb==13 && combo.rx.hybrid,f);
             break;
         case SER_SBUS: case SER_SBUS_INV: case SER_DJI: if (ever && now-t_rc>=9 && (!lost || ser_last_pos)) { n=frame_sbus(ch,!fresh,lost,ser_now==SER_DJI,f); t_rc=now; } break;
         case SER_SUMD: if (ever && now-t_rc>=10 && (!lost || ser_last_pos)) { n=frame_sumd(ch,false,f); t_rc=now; } break;
@@ -112,11 +121,46 @@ static void ser_run(void *arg) {
     }
 }
 static void ser_start(void) {
-    nvs_handle_t h; if (nvs_open("elrs",NVS_READONLY,&h)==ESP_OK) { nvs_get_u8(h,"ser",&ser_proto); nvs_get_u8(h,"serfs",&ser_last_pos); nvs_get_u8(h,"mavsrc",&ser_source); nvs_get_u8(h,"mavdst",&ser_target); nvs_get_u32(h,"serbaud",&ser_baud); nvs_close(h); }
+    nvs_handle_t h; if (nvs_open("elrs",NVS_READONLY,&h)==ESP_OK) { nvs_get_u8(h,"ser",&ser_proto); nvs_get_u8(h,"serfs",&ser_last_pos); nvs_get_u8(h,"teamch",&team_ch); nvs_get_u8(h,"teampos",&team_pos); nvs_get_u8(h,"bindst",&bind_store); if (team_ch>15) team_ch=5; nvs_get_u8(h,"mavsrc",&ser_source); nvs_get_u8(h,"mavdst",&ser_target); nvs_get_u32(h,"serbaud",&ser_baud); nvs_close(h); }
     ser_again=true; if (!ser_task) xTaskCreatePinnedToCore(ser_run,"serial",3584,NULL,3,&ser_task,1);
 }
 static bool cfg_u8(const char *key, uint8_t v) { nvs_handle_t h; if (nvs_open("elrs",NVS_READWRITE,&h)!=ESP_OK) return false; const bool ok=nvs_set_u8(h,key,v)==ESP_OK && nvs_commit(h)==ESP_OK; nvs_close(h); return ok; }
 static void ser_set(uint8_t proto) { ser_proto=proto; cfg_u8("ser",proto); ser_again=true; }
+// The settings menu (receiver_menu.h).
+static uint8_t menu_out;
+static bool menu_mav(int id) { return id==M_TARGET || id==M_SOURCE; }
+static bool menu_hidden(int id) { return menu_mav(id) && ser_proto!=SER_MAVLINK; }
+static int menu_get(int id) {
+    const out_cfg_t c=out_cfg[menu_out];
+    switch (id) {
+    case M_PROTO: return ser_proto==SER_OFF ? 8 : ser_proto; case M_FAILSAFE: return ser_last_pos; case M_TARGET: return ser_target; case M_SOURCE: return ser_source;
+    case M_TEAM_CH: return team_ch-5; case M_TEAM_POS: return team_pos; case M_OUT_N: return menu_out+1; case M_OUT_PAD: return c.ch ? c.gpio : 0; case M_OUT_CH: return c.ch ? c.ch : 1;
+    case M_OUT_INV: return c.reverse; case M_OUT_ARM: return c.ch ? c.arm : 1; case M_OUT_FS: return c.fs_us!=0; case M_OUT_POS: return c.fs_us ? c.fs_us : 1500;
+    case M_STORE: return bind_store; case M_BIND: return elrs_on_loan() ? 2 : 0; case M_MODEL: return elrs_model;
+    }
+    return 0;
+}
+static bool menu_set(int id, int v) {
+    out_cfg_t c=out_cfg[menu_out];
+    switch (id) {
+    case M_PROTO: if (v==SER_HOTT) return false; ser_set(v==8 ? SER_OFF : (uint8_t)v); return true;
+    case M_FAILSAFE: ser_last_pos=(uint8_t)v; return cfg_u8("serfs",ser_last_pos);
+    case M_TARGET: ser_target=(uint8_t)v; return cfg_u8("mavdst",ser_target); case M_SOURCE: ser_source=(uint8_t)v; return cfg_u8("mavsrc",ser_source);
+    case M_TEAM_CH: team_ch=(uint8_t)(v+5); return cfg_u8("teamch",team_ch); case M_TEAM_POS: team_pos=(uint8_t)v; return cfg_u8("teampos",team_pos);
+    case M_OUT_N: menu_out=(uint8_t)(v-1); return true;
+    case M_OUT_PAD: if (!v) return out_apply(menu_out,(out_cfg_t){0}); if (!c.ch) c=(out_cfg_t){.ch=1,.arm=1}; c.gpio=(uint8_t)v; return out_apply(menu_out,c);
+    case M_OUT_CH: if (!c.ch) return false; c.ch=(uint8_t)v; return out_apply(menu_out,c); case M_OUT_INV: if (!c.ch) return false; c.reverse=(uint8_t)v; return out_apply(menu_out,c);
+    case M_OUT_ARM: if (!c.ch) return false; c.arm=(uint8_t)v; return out_apply(menu_out,c);
+    case M_OUT_FS: if (!c.ch) return false; c.fs_us=v ? (c.fs_us ? c.fs_us : 1500) : 0; return out_apply(menu_out,c); case M_OUT_POS: if (!c.ch || !c.fs_us) return false; c.fs_us=(uint16_t)v; return out_apply(menu_out,c);
+    case M_STORE: bind_store=(uint8_t)v; return cfg_u8("bindst",bind_store);
+    case M_BIND: {
+        const bool loan=elrs_on_loan(); if ((chan_armed && !out_lost) || (bind_store==3 && !loan)) return false;
+        if (v==6 && menu_step) { if (loan) { elrs_loan_end(); vTaskDelay(pdMS_TO_TICKS(200)); esp_restart(); } bind_at=out_clock()+200; }
+        return true; }
+    }
+    return false;
+}
+static void menu_send(const uint8_t *f, int n) { if (menu_local) { if (ser_open) uart_write_bytes(SER_PORT,f,(size_t)n); } else tlm_put(f,n); }
 // After a packet that counts, outside the lock (elrs_cmd.h).
 static void ser_packet(int rssi, int snr_q4) {
     const int64_t v=(int64_t)combo.rx.valid; const int denom=combo.rx.denom, expected=denom ? 64-64/denom : 64, lq=(100*__builtin_popcountll((uint64_t)v)+expected/2)/expected;
@@ -128,6 +172,7 @@ static void ser_packet(int rssi, int snr_q4) {
 static bool ser_command(const char *l) {
     int v;
     if (!strcmp(l,"TXSER?")) { ELRS_REPLY("TXS serial proto=%d open=%d loop=%d sent=%u inbytes=%u inframes=%u up=%u mavup=%u mavwait=%u mavlost=%u down=%u lq=%d rssi=%d stack=%u heap=%u\n",ser_now==SER_OFF ? -1 : ser_now,(int)ser_open,(int)ser_loop,ser_sent,ser_in_bytes,ser_in_frames,ser_ul_msgs,ser_mav_up,mav_in-mav_out,ser_mav_lost,ser_dl_msgs,ser_link.lq,ser_link.rssi,ser_task ? (unsigned)uxTaskGetStackHighWaterMark(ser_task) : 0,(unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)); return true; }
+    if (!strcmp(l,"TXSERCH?")) { char t[160]; int n=0; for (int k=0; k<CHANNELS; k++) n+=snprintf(t+n,sizeof t-(size_t)n," %d",crsf_us(chan[k])); ELRS_REPLY("TXS channels us%s armed=%d power=%d team=%d mavlink=%d hybrid=%d hz=%d\n",t,(int)chan_armed,chan_power,(int)team_on,(int)combo.rx.mavlink,(int)combo.rx.hybrid,rp->hz); return true; }
     if (sscanf(l,"TXSERLOOP %d",&v)==1) { ser_loop=v!=0; ser_again=true; ELRS_REPLY("TXOK loop\n"); return true; }
     if (sscanf(l,"TXSERFS %d",&v)==1) { ser_last_pos=v!=0; ELRS_REPLY(cfg_u8("serfs",ser_last_pos) ? "TXOK saved\n" : "TXERR nvs\n"); return true; }
     if (!strncmp(l,"TXSERIN ",8)) { uint8_t b[60]; int n=0; unsigned x; for (l+=8; n<60 && sscanf(l,"%2x",&x)==1; l+=2) b[n++]=(uint8_t)x; if (ser_open && ser_loop) uart_write_bytes(SER_PORT,b,(size_t)n); ELRS_REPLY("TXOK bytes=%d\n",n); return true; }

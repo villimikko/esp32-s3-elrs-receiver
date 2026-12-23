@@ -571,9 +571,10 @@ static void dual_worker(void *arg) {
                     // the checksum's start value: the link's key, with the slot number mixed in except in SYNC packets
                     const unsigned type = o.p[0] & 3, x = rp->nb == 13 ? slow_crc16_init(o.p) ^ dual.base16 : (unsigned)elrs_ota4_solve_init(o.p) ^ dual.base;
                     int nonce = type != 2 && x < 256 ? (int)x : -1;
+                    if (bind_run) { if (type == 1 && !x) bind_packet(o.p); nonce = -1; }        // never a lock in bind mode
                     if (j.locked || j.cand >= 0) { if (nonce != (j.n_slot & 255)) nonce = -1; }
-                    if (rp->nb == 13) got = stream_full(o.p, dual.base16, dual.base, nonce, d[0].payload);
-                    else { got = type == 2 ? x == 0 : nonce >= 0; memcpy(d[0].payload, o.p, 8); }
+                    if (rp->nb == 13) got = stream_full(o.p, dual.base16, dual.base, nonce, d[0].payload), memcpy(full_packet, o.p, 13);
+                    else { got = type == 2 ? x == 0 && !bind_run : nonce >= 0; memcpy(d[0].payload, o.p, 8); }
                     if (got && !j.locked && type != 2) {
                         // Before the lock. On the SYNC channel: remember slot number and time. Then the hop list has 3 places with this channel;
                         // the main loop tries the channels that follow each of them, and a valid packet there tells the place.
@@ -896,7 +897,7 @@ static void dual_worker(void *arg) {
                         uint16_t ch[4]; elrs_ota4_channels(d[0].payload, ch);
                         for (int q = 0; q < 4; q++) dual.last_ch[q] = ch[q];
                         dual.last_sw = d[0].payload[6];
-                        if (combo.active && rp->nb == 8 && combo.rx.matched && model_ok(combo.rx.model)) { out_values(d[0].payload, n_abs, combo.rx.hybrid); ser_packets++; }
+                        if (combo.active && combo.rx.matched && model_ok(combo.rx.model) && out_values(d[0].payload, n_abs, combo.rx.hybrid, rp->nb == 13)) ser_packets++;
                     }
                     if (dual.last_t) {
                         uint64_t g = t_sfd - dual.last_t; dual.gap_sum += g; dual.ngap++;
@@ -997,7 +998,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
     fhss_build(((uint32_t)u2 << 24) | ((uint32_t)u3 << 16) | ((uint32_t)u4 << 8) | (uint8_t)(u5 ^ 4));
     memset((void *)&dual, 0, sizeof dual);
     portMUX_INITIALIZE(&dual.mux);
-    elrs_mirror = !(u5 & 1); if (combo.active) prep_chirps();
+    elrs_mirror = !bind_run && !(u5 & 1); if (combo.active) prep_chirps();
     dual.u5 = u5; dual.crc_hi = ((((unsigned)u4 << 8) | u5) ^ 0x0400u) >> 8 & 0x3F;
     dual.base = ((((unsigned)u4 << 8) | u5) ^ 0x0400u) & 0x3FFF;
     dual.base16 = (((unsigned)u4 << 8) | u5) ^ 0x0400u;
@@ -1126,6 +1127,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
         int b = 0;
         int64_t tw0 = esp_timer_get_time(); bool before_reply = false;
         if (combo.active && ELRS_SERIAL_PENDING()) clean_poll();
+        if (bind_run) bind_poll();
         if (combo.active && (tw0 >= combo.deadline || clean_quit)) break;
         if (combo.active) {
             const int64_t visits = 4LL * (80 << rp->hop) * rp->us, rate_dwell = visits > 5000000 ? visits : 5000000;      // the SYNC channel comes at least four times
