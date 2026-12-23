@@ -62,7 +62,7 @@ static double run(const case_t *k, double snr, int packets, int sign, bool new, 
         const double t0 = floor(off + uni()) + drift;            // the timer counts whole microseconds
         const case_t clean = {"", 0, 0, 0, 0, 0, 0, 0};
         record(code, n, (rp->aim + t0 - drift) * 1e-6, two ? 28640 : rp->ncap, teach ? &clean : k, teach ? 40 : amp, k->cfo, sign, late * 1e-6);
-        fir_prepare(w, two ? 28640 : rp->ncap); elrs_lora_decode_t d = {0}; weak_rec_t rec = {ch, 0, 0, 0}; const int from = two * 40 + 480;      // the second part starts when the first is filtered
+        fir_prepare(w, two ? 28640 : rp->ncap); elrs_lora_decode_t d = {0}; weak_rec_t rec = {ch, 0, 0, 0}; const int from = two * 40 + 1240;      // the second part starts when the first is filtered
         const int ny = rec.ny = fir_run(w, two ? two * 16 : rp->ncap, ch, 1700); if (two) { rec.gap = (float)from * 13 / 128; rec.ny2 = fir_run(w + from, 28640 - from > 16380 ? 16380 : 28640 - from, ch + 2 * ny, 1700); }
         for (int i = 0; i < 2 * (rec.ny + rec.ny2); i++) ch[i] *= 4;      // about the strongest signal the chip can have
         const bool got = new ? weak_decode(&rec, &cfg, rp->tfix, rp->narrow, rp->wide, expect, base, (int64_t)(i + learn) * rp->us, 1, &d) != 0 : old_decode(ny, &cfg, expect, &d);

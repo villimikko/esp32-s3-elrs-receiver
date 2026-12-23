@@ -26,7 +26,7 @@ its source. The chips have separate folders; a version says which of them it cha
 
 | Signal-to-noise ratio for 50 % / 90 % of the packets, made-up signals on a PC | before | now |
 |---|---:|---:|
-| 250 Hz | -6.2 / -4.2 dB | -8.9 / -7.2 dB |
+| 250 Hz | -6.2 / -4.2 dB | -8.7 / -7.2 dB |
 | 500 Hz | -3.4 / -1.3 dB | -5.3 / -3.3 dB |
 
 - On the board, with a strong transmitter and noise added to the recordings (250 Hz, 246 sent): at -4.5 dB 129 → 234 packets/s, at -6.5 dB 24 → 179. With a
