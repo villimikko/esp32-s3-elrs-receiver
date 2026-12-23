@@ -103,7 +103,8 @@ static bool HOT lora_track(int32_t t, int c16, int expect, lora_pkt_t *o, int *e
     const int want = ((c16 + 1) >> 4) + 1; L_rot = ((c16 + 1) & 15) >> 1;       // the fixed chirps carry code 1
     int q; (void)lora_peak(t, true, &q); L_q = q; if (q < 40) expect = -1;         // probably an empty slot: not worth repairing
     int e = wrap16(L_pos - 16 * want); *err = e;
-    if (q < 20 || e > 160 || e < -160) return false;
+    // Some transmitters send single packets late: 17 us (222) every 25 ms seen with an ESP8285 module. The checksum decides, so only the far end is refused.
+    const int most = 7 * L_N; if (q < 20 || e > most || e < -most) return false;
     if (e > 5 || e < -5) t -= e * CHIP / 16;                                    // small errors do no harm
     const int f = want & (L_N - 1); uint8_t g[13], g2[13]; uint32_t mar[13]; const int nd = NDATA; L_want2 = expect >= 0;
     for (int n = 0; n < nd; n++) { g[n] = (uint8_t)((lora_peak(t + (n + 1) * SYM, true, &q) - f) & (L_N - 1)); g2[n] = (uint8_t)((L_second - f) & (L_N - 1)); mar[n] = L_margin; }

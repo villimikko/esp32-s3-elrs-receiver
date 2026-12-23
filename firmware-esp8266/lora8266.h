@@ -112,7 +112,7 @@ static int HOT lora_data(int32_t t, int maxsym, lora_pkt_t *o) {
 static bool HOT lora_track(int32_t t, int c16, lora_pkt_t *o, int *err) {
     const int want = ((c16 + 1) >> 4) + 1; L_rot = ((c16 + 1) & 15) >> 1;       // the fixed chirps carry code 1
     int q, q2; (void)lora_peak(t, true, &q); int e = (L_pos - 16 * want) & 1023; if (e >= 512) e -= 1024;
-    if (e > 160 || e < -160) return false;
+    if (e > 448 || e < -448) return false;                                      // single packets come up to 17 us (222) late from some transmitters
     t -= e * CHIP / 16;
     const int f = lora_peak(t + SYM, true, &q2);
     if (f != (want & 63) || q + q2 < 40) return false;

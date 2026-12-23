@@ -105,7 +105,7 @@ static void HOT c3_follow(int seconds, int rate, int step, bool repair) {
                 if (v && locked) c3_record(o.p, n, idx);
                 if (v) {
                     got++; miss = 0; wv++; if (locked) { F.valid++; F.sync += (o.p[0] & 3) == 2; F.pos[n & 15]++; }
-                    int e = fr * 12; if (e > 300) e = 300; if (e < -300) e = -300;
+                    int e = abs(fr) > 160 ? 0 : fr * 12; if (e > 300) e = 300; if (e < -300) e = -300;
                     tt -= e / 4; perf -= e / 4; F.err_sum += abs(e); F.bias += e;
                 } else miss++;
                 // A wrong place in the hop sequence still gets a few packets (neighbouring channels, about 1 in 15), so ask for many

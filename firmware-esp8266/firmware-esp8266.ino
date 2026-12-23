@@ -121,7 +121,7 @@ static void follow(int seconds, int thr) {
                 else { F.badcrc += locked; if ((x & 0x3f00) == 0) F.other += locked; }
                 if (v) {
                     got++; miss = 0; wv++; if (locked) { F.valid++; F.sync += (o.p[0] & 3) == 2; if ((o.p[0] & 3) == 0) memcpy(last_rc, o.p, 8); note(o.p, n, idx); }
-                    int e = fr * 12; if (e > 300) e = 300; if (e < -300) e = -300;   // cycles: tone high = we are late
+                    int e = abs(fr) > 160 ? 0 : fr * 12; if (e > 300) e = 300; if (e < -300) e = -300;   // cycles: tone high = we are late
                     t -= e / 4; perf -= e / 4; F.err_sum += abs(e); F.err_mean += e;
                 } else miss++;
                 // A wrong place in the hop sequence still gets a few packets (neighbouring channels, about 1 in 15), so ask for many
