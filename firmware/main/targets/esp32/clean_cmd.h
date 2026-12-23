@@ -33,7 +33,7 @@ static __attribute__((noinline)) void clean_poll(void) {
     char l[128];
     int r=burst_serial_poll_line(l,sizeof l);
     if (r!=1) return;
-    if (!strncmp(l,"BIND",4) && elrs_setup_command(l)) return;   /* BIND <phrase> | BIND? | BIND - while the link runs */
+    if ((!strncmp(l,"BIND",4) || !strcmp(l,"SETUP")) && elrs_setup_command(l)) return;   /* BIND <phrase> | BIND? | BIND - while the link runs */
     if (!strncmp(l,"TXOUT",5) && out_command(l)) return;
     if (!strncmp(l,"TXSER",5) && ser_command(l)) return;
     clean_tune_t t=tune;
