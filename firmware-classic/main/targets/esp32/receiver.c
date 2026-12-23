@@ -21,6 +21,7 @@
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_cpu.h"
 #include "esp_rom_sys.h"
 #include "esp_rom_crc.h"
 #include "esp_heap_caps.h"
@@ -98,7 +99,7 @@ static void prepare_rx(void) {
 
 /* Clock selectors: 0=16 MS/s, 1=80 MS/s, 2=40 MS/s. Hardware sampling,
  * not software decimation. Rates inferred from capture-duration slopes. */
-static int64_t combo_adc_time;
+static int64_t combo_adc_time; static uint32_t acq_cycle;      // when the last recording began, us and CPU cycles
 extern int phy_get_rssi(void), phy_get_noise_floor(void);
 static bool acquire_iq(unsigned n, unsigned source, unsigned clock, unsigned *capture_us) {
     if (n < 256 || n > MAX_SAMPLES || source > 3 || clock > 2) {
@@ -168,6 +169,7 @@ static bool acquire_fast(unsigned n, unsigned *us) {
     REG_WRITE(DUMP_BYTES, 0x03020100);
     REG_WRITE(DUMP_CTRL, n | BIT(16) | BIT(31));
     int64_t start = combo_adc_time = esp_timer_get_time();
+    acq_cycle = esp_cpu_get_cycle_count();
     REG_SET_BIT(DUMP_CTRL, BIT(19));
     REG_CLR_BIT(DUMP_CTRL, BIT(19));
     while (!(REG_READ(DUMP_CTRL) & BIT(18)) && esp_timer_get_time() - start < 20000) {}
@@ -226,8 +228,9 @@ static void tune_rx(unsigned mhz) {
 /* fast retune for hop mode: ROM PLL offset only (the startup tune at 2440 already released the channel cap code;
    no recalibration, no settle delay) */
 #define ELRS_TUNE_FAST(mhz) rom_set_rf_freq_offset(rtc_clk_xtal_freq_get() == 26 ? 1 : rtc_clk_xtal_freq_get() == 24 ? 2 : 0, (mhz), 0)
-/* receive tuning: 4 MHz (fs/4) below channel 2400.4 + ch */
-#define ELRS_TUNE_CH(ch) rom_set_rf_freq_offset(rtc_clk_xtal_freq_get() == 26 ? 1 : rtc_clk_xtal_freq_get() == 24 ? 2 : 0, 2396 + (ch), 410)
+/* receive tuning: 4 MHz (fs/4) below channel 2400.4 + ch; tune_shift (1/1024 MHz) puts a transmitter with another crystal in the middle of the filter */
+static int tune_shift;
+#define ELRS_TUNE_CH(ch) rom_set_rf_freq_offset(rtc_clk_xtal_freq_get() == 26 ? 1 : rtc_clk_xtal_freq_get() == 24 ? 2 : 0, 2396 + (ch), 410 + tune_shift)
 #include "elrs_setup.h"
 #include "elrs_cmd.h"
 

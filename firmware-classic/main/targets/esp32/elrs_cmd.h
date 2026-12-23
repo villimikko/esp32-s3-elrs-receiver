@@ -435,12 +435,11 @@ static bool elrs_fhss_command(const char *line) {
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 typedef struct { int buf; int64_t t0; int32_t n_slot; float off; unsigned ncap; bool locked; bool ring; int exp_idx;
-                 bool split; int ny; int rssi, snr_q4, latency; const int8_t *raw; } elrs_job_t;
+                 bool split; int ny, ny2; float gap; int rssi, snr_q4, latency; const int8_t *raw; } elrs_job_t;
 /* split jobs: core 0 has already channelised the burst into chbuf[buf] (ny samples); core 1 only searches/demods.
    raw jobs: the worker reads the capture bank directly (core 0 waits for it). */
 static void *chbuf[2]; static bool chbuf_heap, dual_buf_heap;   /* split: stage-1 int16 buffers (core 0 -> core 1) */
 static void *chwork; static bool chwork_heap;                    /* core 1's channel buffer for stages 2+3 */
-#define ELRS_S1_BYTES ((16380u / 4u + 16u) * 4u)
 static int elrs_core_id(void) { return (int)xPortGetCoreID(); }
 typedef struct {
     portMUX_TYPE mux;
@@ -486,7 +485,8 @@ static uint64_t prof[5]; static unsigned profn[2];
 #include "combo.h"
 #include "elrs_weak.h"
 #include "weak_test.h"
-static unsigned prof_max;
+#include "two_parts.h"
+static unsigned prof_max; static bool tune_auto = true;
 #include "link_cmd.h"
 static void dual_worker(void *arg) {
     (void)arg;
@@ -518,9 +518,15 @@ static void dual_worker(void *arg) {
             }
             obs_off = j.off;
         } else if (dual.r250) {
+            if (j.split) { const int64_t t0 = esp_timer_get_time(); weak_disturb(chbuf[j.buf], j.ny + j.ny2); tb += esp_timer_get_time() - t0; }
             if (j.locked && j.split && combo.active && !(weak_on & 4)) {
-                int64_t t0 = esp_timer_get_time(); weak_disturb(chbuf[j.buf], j.ny); tb += esp_timer_get_time() - t0; profn[1]++;
-                got = weak_decode(chbuf[j.buf], j.ny, &cfg, R250_TFIX, R250_WIN_NARROW, rp->wide, expect, (uint16_t)dual.base, tb, d) != 0;
+                profn[1]++;
+                const weak_rec_t rec = {chbuf[j.buf], j.ny, j.ny2, j.gap}; const bool empty = combo.rx.denom && !(j.n_slot & (combo.rx.denom - 1));      // the transmitter listens in this slot
+                got = weak_decode(&rec, &cfg, R250_TFIX, R250_WIN_NARROW, rp->wide, expect, (uint16_t)dual.base, tb, empty ? 0 : j.t0 + 7 * rp->us / 4, d) != 0;
+                if (weak_plain == tb && !two_lost && tune_auto) {
+                    const int off = weak_retune(), to = tune_shift + off; if (off && abs(to) <= 250) { tune_shift = to; weak_reset(); weak_track.wait = 3; }      // three recordings may still have the old tuning
+                }
+                if (!empty) two_lost = two_lost << 1 | !got;
                 obs_off = j.off;
             } else if (j.locked) {
                 /* narrow window first (the PLL predicts to ~6 us), full window only if that fails */
@@ -785,8 +791,8 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
         const uint32_t caps_ch = MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL;
 #endif
         if (dual_buf_heap) { heap_caps_free(dual_buf[0]); if (dual_hi) heap_caps_free(dual_hi); dual_buf[0] = dual_hi = NULL; dual_buf_heap = false; }
-        chbuf[0] = heap_caps_malloc(ELRS_S1_BYTES, caps_ch);
-        chbuf[1] = heap_caps_malloc(ELRS_S1_BYTES, caps_ch);
+        chbuf[0] = heap_caps_malloc(8 * TWO_MAX, caps_ch);
+        chbuf[1] = heap_caps_malloc(8 * TWO_MAX, caps_ch);
         chwork = heap_caps_malloc(elrs_lora_ch_bytes(), caps_ch);
         chbuf_heap = chwork_heap = true;
         if (!chbuf[0] || !chbuf[1] || !chwork) {
@@ -978,6 +984,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
         unsigned el;
         int64_t t0 = esp_timer_get_time();
         w_wait += t0 - tw0;
+        const bool two = split_mode && j.locked && combo.active && two_wanted(j.n_slot, t0); if (two) j.ncap = TWO_FIRST;
         if (!ELRS_ACQ(j.ncap, &el)) continue;
         prof[0] += esp_timer_get_time() - t0;
         if (combo.active) { j.latency = combo_adc_time - t0; j.rssi = (int16_t)phy_get_rssi(); j.snr_q4 = j.rssi * 4 - (int16_t)phy_get_noise_floor(); if (j.snr_q4 > 127) j.snr_q4 = 127; }   // the report has 8 bits
@@ -991,6 +998,13 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                 /* stage 1 straight from the raw dump words (no pack pass); core 1 finishes the filter */
                 fir_prepare((uint32_t *)ELRS_SAMPLES, j.ncap);
                 j.ny = fir_run((const uint32_t *)ELRS_SAMPLES, j.ncap, chbuf[b], 1700);
+                if (two) {
+                    const uint32_t began = acq_cycle; int n = (int)(TWO_US - (esp_timer_get_time() - t0)) * 16; if (n > 16380) n = 16380;
+                    if (n > 4000 && ELRS_ACQ((unsigned)n, &el)) {
+                        j.gap = (float)(acq_cycle - began) * (13.f / 128 / 15);      // 240 MHz -> 16 MS/s -> 1.625 MS/s
+                        fir_prepare((uint32_t *)ELRS_SAMPLES, n); j.ny2 = fir_run((const uint32_t *)ELRS_SAMPLES, n, (float *)chbuf[b] + 2 * j.ny, TWO_MAX - j.ny); two_count++;
+                    }
+                }
                 w_acq += esp_timer_get_time() - t0; prof[2] += esp_timer_get_time() - pb;
                 caps++;
                 xQueueSend(dual_jobs, &j, portMAX_DELAY);

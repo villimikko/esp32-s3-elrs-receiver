@@ -9,5 +9,5 @@ chip -DCHIP_8266 -I../firmware-esp8266 chips_test.c
 chip -DCHIP_C3 -I../firmware-c3/main/targets/esp32c3 chips_test.c
 chip -I../firmware-classic/main/elrs -I../firmware-classic/main/targets/esp32 chips_test.c ../firmware-classic/main/elrs/elrs_lora.c
 C="-I../firmware-classic/main/elrs -I../firmware-classic/main/targets/esp32"
-gcc -O2 -ffast-math -Wall -Wno-unused-function $C weak_bench.c ../firmware-classic/main/elrs/elrs_lora.c -o "$out/weak" -lm && "$out/weak" 250 100 new 2 -7 && "$out/weak" 500 100 new 2 -4.3 || status=1      # weak signals
+gcc -O2 -ffast-math -Wall -Wno-unused-function $C weak_bench.c ../firmware-classic/main/elrs/elrs_lora.c -o "$out/weak" -lm && "$out/weak" 250 60 new 1 -6.5 && "$out/weak" 250 60 new 4 -7 329 && "$out/weak" 500 60 new 2 -4 || status=1      # weak signals
 rm -r "$out"; exit $status

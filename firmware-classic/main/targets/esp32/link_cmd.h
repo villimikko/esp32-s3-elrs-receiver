@@ -27,10 +27,12 @@ static void link_poll(void) {
     if (sscanf(l, "TXFIX %d", &v) == 1) { ctx.fix = v != 0; ELRS_REPLY("TXOK fix %d\n", v); return; }
     if (sscanf(l, "TXWEAK %d", &v) == 1) { weak_on = v; ELRS_REPLY("TXOK weak %d\n", v); return; }      // see weak_on
     if (sscanf(l, "TXNOISE %d %d", &v, &weak_burst) == 2) { weak_noise = v; ELRS_REPLY("TXOK noise\n"); return; }      // see weak_test.h
+    if (sscanf(l, "TXTUNE %d", &v) == 1 && abs(v) <= 400) { tune_auto = v == 1; tune_shift = v == 1 ? 0 : v; weak_reset(); weak_track.wait = 3; ELRS_REPLY("TXOK tune %d\n", v); return; }      // 1/1024 MHz, 1: by itself
+    if (sscanf(l, "TXTWO %d", &v) == 1) { two_on = v; ELRS_REPLY("TXOK two %d\n", v); return; }      // see two_parts.h
     if (!strcmp(l, "TXWEAK?")) {     // packets by each part of the weak-signal decoder, then cleared
-        ELRS_REPLY("TXS weak quick=%u wide=%u cleared=%u,%u corrected=%u swapped=%u search=%u offset=%d n=%d\n", weak_count[0], weak_count[1], weak_count[2], weak_count[3],
-            weak_count[4], weak_count[5], weak_count[6], (int)(1000 * weak_track.cfo), weak_track.n);
-        memset(weak_count, 0, sizeof weak_count); return;
+        ELRS_REPLY("TXS weak quick=%u wide=%u cleared=%u,%u corrected=%u swapped=%u search=%u two=%u offset=%d n=%d tune=%d\n", weak_count[0], weak_count[1], weak_count[2], weak_count[3],
+            weak_count[4], weak_count[5], weak_count[6], two_count, (int)(1000 * weak_track.cfo), weak_track.n, tune_shift);
+        memset(weak_count, 0, sizeof weak_count); two_count = 0; return;
     }
     if (!strcmp(l, "TXN?")) {
         ELRS_REPLY("TXS t=%lld on=%d valid=%u misses=%u resets=%u sync=%u reject=%u cand=%u tries=%u err=%u data=%u acks=%u rssi=%d snrq=%d lat=%d ratio=%d uplink=%u model=%d/%d rate=%d\n",
