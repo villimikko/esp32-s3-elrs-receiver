@@ -6,6 +6,7 @@
 #include "elrs_flrc.h"
 #include "elrs_wave.h"
 #include "crsf_frame.h"
+#include "channels.h"
 #include <complex.h>                    // last: its I would clash with a name in the decoder
 
 enum { AIR = 2000000, OUT = 60000, LORA_TRIES = 20, FLRC_TRIES = 200 };
@@ -115,8 +116,29 @@ static void test_telemetry(void) {
     for (int n = 0; n <= 60; n++) { data_set(0x21, contents, n); ok &= deliver(5) && deliver(10); }
     check(ok, "telemetry: frames of every length arrive complete");
 }
+// Channels packed as an ELRS transmitter does, over 16 slots; every channel must come back within a step.
+static void test_channels(void) {
+    for (int hybrid = 0; hybrid < 2; hybrid++) {
+        int bad = 0;
+        for (int t = 0; t < 500; t++) {
+            uint16_t us[CHANNELS] = {0}; int v[4], sw[7]; const int arm = rand() & 1; for (int k = 0; k < 4; k++) v[k] = rand() & 1023;
+            for (int k = 0; k < 7; k++) sw[k] = hybrid ? k == 6 ? rand() % 16 : rand() % 6 : rand() % 64;
+            for (int slot = 0; slot < 16; slot++) {
+                uint8_t p[8] = {0}; uint64_t x = 0; for (int k = 0; k < 4; k++) x |= (uint64_t)v[k] << (10 * k);
+                for (int k = 0; k < 5; k++) p[1 + k] = (uint8_t)(x >> (8 * k));
+                if (hybrid) { const int k = slot % 7; p[6] = (uint8_t)(k == 6 ? 0x30 | sw[6] : k << 3 | sw[k]); }
+                else { const int k = (slot % 8 + slot / 8) % 8; p[6] = (uint8_t)(k == 7 ? 5 : sw[k]); }
+                p[6] |= (uint8_t)(arm << 7 | (rand() & 1) << 6); channels_unpack(p, (uint8_t)(slot + 32 * (t & 7)), hybrid, us);
+            }
+            for (int k = 0; k < 4; k++) bad += abs(us[k] - (988 + v[k] * 1024 / 1023)) > 1;
+            for (int k = 0; k < 7; k++) bad += abs(us[5 + k] - (1000 + sw[k] * 1000 / (hybrid ? k == 6 ? 15 : 5 : 63))) > 1;
+            bad += us[4] != (arm ? 2000 : 1000);
+        }
+        check(!bad, hybrid ? "12 channels, Hybrid switches" : "12 channels, Wide switches");
+    }
+}
 int main(void) {
     srand(3); wave_turn(table, 32, 0, 0, 0, 0, false);
-    test_telemetry(); test_checksum(); test_lora(true); test_lora(false); test_flrc();
+    test_telemetry(); test_checksum(); test_channels(); test_lora(true); test_lora(false); test_flrc();
     printf(failed ? "%d FAILED\n" : "all passed\n", failed); return failed != 0;
 }

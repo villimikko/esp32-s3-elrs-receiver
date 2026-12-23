@@ -896,7 +896,7 @@ static void dual_worker(void *arg) {
                         uint16_t ch[4]; elrs_ota4_channels(d[0].payload, ch);
                         for (int q = 0; q < 4; q++) dual.last_ch[q] = ch[q];
                         dual.last_sw = d[0].payload[6];
-                        if (combo.active) out_values(ch, d[0].payload[6] >> 7);
+                        if (combo.active && rp->nb == 8) out_values(d[0].payload, n_abs, combo.rx.hybrid);
                     }
                     if (dual.last_t) {
                         uint64_t g = t_sfd - dual.last_t; dual.gap_sum += g; dual.ngap++;

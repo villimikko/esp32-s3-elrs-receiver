@@ -40,7 +40,7 @@ typedef struct {
     int64_t rc_time, sync_time;
     int rssi, snr_q4, latency;
     uint32_t rssi_ms;            // time of the last usable RSSI
-    bool matched, armed;
+    bool matched, armed, hybrid;       // hybrid: how the switch channels are packed
     uint8_t dl_ack;
     uint8_t denom;            // telemetry ratio 1:denom from the last SYNC packet, 0 = telemetry off
     uint8_t model;            // model number the transmitter asks for, 255 = Model Match off
@@ -86,7 +86,7 @@ static void record_frame(history_t *h, const uint8_t p[8], int32_t slot, int64_t
         const unsigned code = (p[4] >> 1) & 7, mm = (p[6] ^ uid5) & 63;
         h->denom = code ? 256u >> code : 0;
         h->model = mm ? ~mm & 63 : 255;                      // Model Match: ~model number is hidden in the last UID byte
-        h->sync_slot = slot; h->sync_time = stamp; h->match_count++;
+        h->hybrid = p[4] & 1; h->sync_slot = slot; h->sync_time = stamp; h->match_count++;
     }
     if (h->denom && h->denom <= 16) { clean_pos[slot & (h->denom - 1)]++; if (type == 2) clean_pos[16]++; }
     if (type == 3) return;
