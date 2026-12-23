@@ -144,15 +144,15 @@ The lowest half second was 214 packets/s and the longest time without a confirma
    still fails, the least certain nibbles are retried. A result must pass the 14-bit CRC and give plausible stick values.
 5. **Reply.** At 250 Hz the packet before a reply is recorded first and decoded after it, so no uplink packet is lost. The S3 replies only if
    the PLL reports that it is in range. In the telemetry slot the S3 plays LoRa chirps from SRAM through the Wi-Fi transmitter's
-   DAC on the right hop channel. It sends link statistics and a placeholder battery value, see the [demo note](#demo-note).
+   DAC on the right hop channel. It sends link statistics and the telemetry that comes in on the serial port.
 6. **The other modes** (S3). Core 0 filters the samples while they arrive and core 1 decodes along; at the faster rates the next packet is recorded
    while the last one is decoded. FLRC bits are read by comparing samples two bits apart, which needs no phase; undamaged packets are decoded directly,
    damaged ones with a soft Viterbi search.
 
 ### Demo note
 
-The battery value the ESP32-S3 sends (8.4 V, 77 %) is a **placeholder, not a measurement**. The text seen in the video was sent the same way, as
-a CRSF flight mode frame (type 0x21) in the data replies; that demo is not part of this firmware. To send your own values, change `data_next()` in
+The battery value the ESP32-S3 sent in the video (8.4 V, 77 %) was a **placeholder, not a measurement**. It is off now unless you ask for it (`TXDEMO 1`). The text seen in the video was sent the same way, as
+a CRSF flight mode frame (type 0x21) in the data replies; that demo is not part of this firmware. To send your own values, change `data_demo()` in
 [crsf_frame.h](firmware/main/targets/esp32/crsf_frame.h): it fills the next frame, of up to 60 bytes, and the rest of the code cuts it into pieces,
 sends them and waits for the transmitter's confirmations.
 
@@ -216,7 +216,7 @@ Like an ordinary receiver, on the XIAO's pads D6 (out) and D7 (in): `TXSER 0` CR
 5 DJI RS Pro, 6 HoTT sensors (one wire on D6), 7 MAVLink, 8 DisplayPort, 9 GPS receiver in, `TXSER -1` off (as delivered). Telemetry that comes in goes to the radio.
 The same settings, servo outputs, team race and binding are in the radio's ELRS script under the other devices, once replies are on (`TXON` or `TXAUTO 1`).
 If no transmitter is heard for 60 seconds after power-on (as ELRS does), the Wi-Fi page opens by itself (`TXSERWIFI seconds`, 0: never); not after a link has been there.
-BOOT button: 1 to 4 s bind mode, longer: Wi-Fi page for the binding phrase and, with `partitions_ota.csv`, program updates. Not yet tried with a flight controller or a real bind packet.
+BOOT button: 1 to 4 s bind mode, longer: Wi-Fi page for the binding phrase and, with `partitions_ota.csv`, program updates. Not yet tried: a flight controller, real servos, a real bind packet, an update from a phone.
 
 ## Safety and law
 

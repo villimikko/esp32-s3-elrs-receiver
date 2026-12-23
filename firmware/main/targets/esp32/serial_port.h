@@ -22,6 +22,7 @@ static uint8_t *mav_buf; static volatile unsigned mav_in, mav_out;       // MAVL
 // From the radio: put together by uplink_data() in telemetry.h, handled in the task.
 static volatile link_info_t ser_link;
 static bool model_ok(uint8_t asked) { return ((asked ^ elrs_model) & 63)==0; }       // as ELRS: no channels to a vehicle that is not the selected model
+static bool tlm_demo;       // TXDEMO 1: send the made-up battery value of crsf_frame.h (bench tests). Otherwise only real values go to the radio
 static bool tlm_waiting(void) { for (int k=0; k<TLM_SLOTS; k++) if (tlm[k].fresh) return true; return false; }
 static bool data_busy(void) { return ser_now!=SER_OFF || tlm_waiting(); }
 static bool ser_answers(uint8_t type) { return type==0x29 || type==0x2B; }           // the settings menu waits for these
@@ -36,7 +37,7 @@ static void tlm_put(const uint8_t *f, int len) {
 }
 // Next message for the radio into data_frame; data_len 0 if there is none. Called between replies.
 static void data_next(void) {
-    if (ser_now==SER_OFF && !ser_dl_msgs) { bool any=false; for (int k=0; k<TLM_SLOTS; k++) any|=tlm[k].fresh; if (!any) { data_demo(); return; } }
+    if (ser_now==SER_OFF && !ser_dl_msgs) { bool any=false; for (int k=0; k<TLM_SLOTS; k++) any|=tlm[k].fresh; if (!any && tlm_demo) { data_demo(); return; } }
     data_len=0;
     portENTER_CRITICAL(&tlm_mux); int at=-1;
     for (int k=0; k<TLM_SLOTS; k++) if (tlm[k].fresh && ser_answers(tlm[k].f[2])) at=k;

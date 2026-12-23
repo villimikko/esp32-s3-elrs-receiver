@@ -53,6 +53,7 @@ static __attribute__((noinline)) void clean_poll(void) {
         return;
     }
     int part;
+    if (sscanf(l,"TXDEMO %d",&part)==1) { tlm_demo=part!=0; data_len=0; ELRS_REPLY("TXOK demo=%d\n",(int)tlm_demo); return; }
     if (sscanf(l,"TXAUTO %d",&part)==1) { tx_auto=part!=0; ELRS_REPLY(cfg_u8("txauto",tx_auto) ? "TXOK saved\n" : "TXERR nvs\n"); return; }       // replies from power-on (ESP32-S3); stored
     if (sscanf(l,"TXRATE %d",&part)==1) {
         bool ok=part==0;
