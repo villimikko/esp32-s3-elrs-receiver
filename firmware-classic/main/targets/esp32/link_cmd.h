@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Serial commands while the link runs: BIND <phrase>, MODEL n, TXON, TXOFF, TXN?, TXO us (launch shift).
 #pragma once
+static const elrs_rate_t *rate_last;     // the rate of the last link, stored: the search starts there
+static void rate_store(void) {
+    nvs_handle_t h; rate_last = rp;
+    if (nvs_open("elrs", NVS_READWRITE, &h) == ESP_OK) { nvs_set_u8(h, "rate", rp->code); nvs_commit(h); nvs_close(h); }
+}
 static void model_load(void) {
-    nvs_handle_t h;
-    if (nvs_open("elrs", NVS_READONLY, &h) == ESP_OK) { nvs_get_u8(h, "model", &elrs_model); nvs_close(h); }
+    nvs_handle_t h; uint8_t r = elrs_rates[0].code;
+    if (nvs_open("elrs", NVS_READONLY, &h) == ESP_OK) { nvs_get_u8(h, "model", &elrs_model); nvs_get_u8(h, "rate", &r); nvs_close(h); }
+    for (unsigned i = 0; i < sizeof elrs_rates / sizeof *elrs_rates; i++) if (elrs_rates[i].code == r) rp = rate_last = &elrs_rates[i];
 }
 static bool model_store(uint8_t m) {
     nvs_handle_t h; if (nvs_open("elrs", NVS_READWRITE, &h) != ESP_OK) return false;
@@ -21,6 +27,7 @@ static void link_poll(void) {
         for (int i = 0; i < 16; i++) n += snprintf(o + n, sizeof o - n, " %u", (unsigned)slot_pos[i]);
         memset(slot_pos, 0, sizeof slot_pos); ELRS_REPLY("%s\n", o); return;
     }
+    if (lost_command(l)) return;     // TXMISS?, TXHIDE, TXA?, TXHOLD (lost.h)
     if (!strcmp(l, "TXON")) { ctx.on = true; combo.started = combo.last_ack_time = esp_timer_get_time(); ELRS_REPLY("TXOK on\n"); return; }
     if (!strcmp(l, "TXOFF")) { ctx.on = false; ELRS_REPLY("TXOK off\n"); return; }
     if (sscanf(l, "TXO %d", &v) == 1 && v >= -1500 && v <= 1500) { ctx.shift = v; ELRS_REPLY("TXOK shift %d\n", v); return; }

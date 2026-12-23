@@ -59,6 +59,7 @@ static void uplink_data(history_t *h, unsigned index) {
     else return;                                                                // repeat of a piece we already have
     h->ul_confirm = !h->ul_confirm; h->ul_count++;
 }
+static volatile int rate_next;          // the transmitter's last SYNC packets before a change name the new rate; 0: no change
 static uint32_t slot_pos[16];           // packets received per position in the telemetry cycle (ratios up to 1:16)
 static void record_frame(history_t *h, const uint8_t p[8], int32_t slot, int64_t stamp,
                          unsigned base, uint8_t uid4, uint8_t uid5, int expected_index,
@@ -69,6 +70,9 @@ static void record_frame(history_t *h, const uint8_t p[8], int32_t slot, int64_t
     if (type == 2) {
         h->matched = p[1] == expected_index && p[2] == (slot & 255) && p[3] == rp->code &&
                      (p[4] & 0x70) == 0 && p[5] == uid4 && ((p[6] ^ uid5) & 0xc0) == 0;   // no Gemini, normal protocol
+        rate_next = 0;
+        for (unsigned i = 0; !h->matched && i < sizeof elrs_rates / sizeof *elrs_rates; i++)
+            if (p[1] == expected_index && p[2] == (slot & 255) && p[5] == uid4 && p[3] == elrs_rates[i].code && p[3] != rp->code) rate_next = p[3];
         if (!h->matched) { h->rejected_sync++; return; }
         const unsigned code = (p[4] >> 1) & 7;
         h->denom = code ? 256u >> code : 0;

@@ -22,6 +22,14 @@ its source. The chips have separate folders; a version says which of them it cha
 
 500 Hz replies from the ESP32-C3 were on the air for the first time.
 
+**Classic ESP32: steadier link**
+- After a loss of 2.5 to 9 seconds the link is back in 0.05 to 0.4 s (before: 1 to 15 s). Tested by replacing recordings with noise on the board, 250 Hz only.
+- Found again without any memory of the old link in 0.5 to 1.2 s (before: 1 to 15 s). The search mistook the start of a packet for its middle most of the time.
+- 246 instead of 242 packets/s with a strong signal: the slots in which the transmitter listens are skipped. When packets are lost, the one after is no longer
+  lost with them: with 30 % of the recordings replaced by noise, 181 instead of 140 packets/s.
+- Noise can no longer become stick commands after a lost link, nor in the slots in which the transmitter listens.
+- The search starts at the last good rate.
+
 **Cooler (ESP32-S3)**
 - At 250 Hz the sensor inside the chip settled at 49 °C instead of 56 °C (same board, same place, 8 minutes per setting, same number of packets). The receiver is
   off between recordings, only half of each packet is recorded while the signal is strong, and Wi-Fi packets are no longer handled. At 500 Hz about 1 °C, short test only.
