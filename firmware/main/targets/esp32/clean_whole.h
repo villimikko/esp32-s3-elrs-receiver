@@ -16,11 +16,13 @@ static int IRAM_ATTR whole_find(const uint32_t *p, bool marked_first) {       //
     while (lo<hi) { const int mid=(lo+hi)/2; if ((p[WHOLE_SWITCH+mid]==WHOLE_MARK)==marked_first) lo=mid+1; else hi=mid; }
     return WHOLE_SWITCH+lo;
 }
-static elrs_vec23_t whole_f; static int whole_first, whole_end;      // second half, still to be filtered by core 1
+static bool whole_fast; static elrs_fast_t whole_g; static elrs_vec23_t whole_f; static int whole_first, whole_end;      // second half, still to be filtered by core 1
 static int whole_finish(void) {                                     // core 1
-    while (elrs_vec_stage23_part(&whole_f,WHOLE_S1,whole_first,whole_end,WHOLE_Q,WHOLE_MAXQ)) {}
-    if (elrs_mirror) elrs_mirror16(WHOLE_Q,whole_f.out);
-    return whole_f.out;
+    int out;
+    if (whole_fast) { fast_part(&whole_g,WHOLE_S1,whole_first,whole_end,WHOLE_Q,WHOLE_MAXQ); out=whole_g.out; }
+    else { while (elrs_vec_stage23_part(&whole_f,WHOLE_S1,whole_first,whole_end,WHOLE_Q,WHOLE_MAXQ)) {} out=whole_f.out; }
+    if (elrs_mirror) elrs_mirror16(WHOLE_Q,out);
+    return out;
 }
 // Always inlined into the main loop, in flash: tested that way, and IRAM has no room for it.
 static inline __attribute__((always_inline)) bool clean_capture_whole(void) {
@@ -50,24 +52,42 @@ static inline __attribute__((always_inline)) bool clean_capture_whole(void) {
     if (clean_rssi_mid) clean_mid_rssi = (int16_t)phy_get_rssi();   // during the packet
     const int end=whole_st.end=whole_find(a,false); why=2;
     if (end<0) goto fail;
-    static int16_t state[8] __attribute__((aligned(16)));
-    memset(state,0,sizeof state);
-    const int a4=end&~3;
+    static int16_t state[16] __attribute__((aligned(16)));
+    memset(state,0,sizeof state); const bool fast=whole_fast=elrs_fast!=0;
+    const int a4=end&~3, a8=end&~7; elrs_vec23_t f; elrs_fast_t g;
     const int64_t w=esp_timer_get_time();
     while (uxQueueMessagesWaiting(dual_free)<2) { WHOLE_CHECK(); if (esp_timer_get_time()-t0>3500) { why=3; goto fail; } }
     { int x; xQueueReceive(dual_free,&x,0); xQueueReceive(dual_free,&x,0); }
     whole_st.us_wait=(int)(esp_timer_get_time()-w);
-    for (int k=0; k<a4/4; k+=512) {                                // the first output has no history: sample 0 is at index 1
-        elrs_vec_stage1_part(a+4*k,WHOLE_S1+2*k,a4/4-k<512 ? a4/4-k : 512,state);
-        WHOLE_CHECK();
+    if (fast) {
+        for (int k=0; k<a8/8; k+=256) { fast_first(a+8*k,WHOLE_S1+2*k,a8/8-k<256 ? a8/8-k : 256,state); WHOLE_CHECK(); }
+        fast_start(&g); g.max=WHOLE_MAXQ;
+        while (g.at+8<=a8/8 && fast_part(&g,WHOLE_S1,0,a8/8,WHOLE_Q,200)) WHOLE_CHECK();
+    } else {
+        for (int k=0; k<a4/4; k+=512) {                                // the first output has no history: sample 0 is at index 1
+            elrs_vec_stage1_part(a+4*k,WHOLE_S1+2*k,a4/4-k<512 ? a4/4-k : 512,state);
+            WHOLE_CHECK();
+        }
+        elrs_vec23_start(&f);
+        while (elrs_vec_stage23_part(&f,WHOLE_S1+2,0,a4/4-1,WHOLE_Q,100)) WHOLE_CHECK();
     }
-    elrs_vec23_t f; elrs_vec23_start(&f);
-    while (elrs_vec_stage23_part(&f,WHOLE_S1+2,0,a4/4-1,WHOLE_Q,100)) WHOLE_CHECK();
     whole_st.us_a=(int)(esp_timer_get_time()-t0);
     while (running) { WHOLE_CHECK(); if (esp_timer_get_time()-t0>2500) { why=4; goto tokens; } }
     if (total>WHOLE_LIMIT) { why=5; goto tokens; }
     if (whole_find(b,true)!=end) { why=6; goto tokens; }
     // second half: keep the samples the filter still needs, then the block split between the banks, then bank 1 in two pieces
+    if (fast) {
+        const int keep=fast_need(&g), have=a8/8-keep;
+        memmove(WHOLE_S1,WHOLE_S1+2*keep,(size_t)have*4);
+        int16_t *o=WHOLE_S1+2*have;
+        uint32_t mid[8] __attribute__((aligned(16)));
+        for (int k=0; k<8; k++) mid[k]=a8+k<end ? a[a8+k] : b[a8+k];
+        fast_first(mid,o,1,state); o+=2;
+        const int n1=(16384-a8-8)/8, n2=(total-16384-32)/8;
+        fast_first(b+a8+8,o,n1,state); o+=2*n1;
+        fast_first(b,o,n2,state); o+=2*n2;
+        whole_first=keep; whole_end=keep+(int)(o-WHOLE_S1)/2; whole_g=g;
+    } else
     {
         const int keep=elrs_vec23_need(&f), have=a4/4-1-keep;
         memmove(WHOLE_S1,WHOLE_S1+2+2*keep,(size_t)have*4);

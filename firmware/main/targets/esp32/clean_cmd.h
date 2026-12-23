@@ -94,6 +94,7 @@ static __attribute__((noinline)) void clean_poll(void) {
         ELRS_REPLY("%s\n",o); return;
     }
     if (sscanf(l,"TXFS4 %d",&part)==1) { clean_fs4=part!=0; elrs_tuned_mhz=0; ELRS_REPLY("TXOK fs4\n"); return; }
+    if (sscanf(l,"TXFAST %d",&part)==1) { elrs_fast=part!=0; ELRS_REPLY("TXOK fast=%d\n",elrs_fast); return; }       // the lighter filters
     if (sscanf(l,"TXVEC %d",&part)==1) { elrs_vec_ddc=part!=0; ELRS_REPLY("TXOK vec\n"); return; }
     if (sscanf(l,"TXSIMD %d",&part)==1) { elrs_simd_dechirp=part!=0; ELRS_REPLY("TXOK simd\n"); return; }
     if (sscanf(l,"TXONCE %d",&part)==1) { clean_tune_once=part!=0; ELRS_REPLY("TXOK once\n"); return; }

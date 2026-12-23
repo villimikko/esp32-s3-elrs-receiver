@@ -1096,6 +1096,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
     ELRS_REPLY("NOTE buffers=%d\n", nbuf);
     TaskHandle_t worker;
 #ifdef ELRS_STAGE1_SIMD
+    fast_init();
     if (split_mode && chbuf[0] && chwork && elrs_vec_s23_permille < 0) elrs_vec_stage23_check((int16_t *)chbuf[0], (int16_t *)ELRS_Q16CH_ADDR, chwork);
 #endif
 #if CONFIG_FREERTOS_NUMBER_OF_CORES > 1

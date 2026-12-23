@@ -105,8 +105,13 @@ int IRAM_ATTR elrs_vec_stage23(const int16_t *s1, int m, int16_t *dst) {
     return out;
 }
 
+#include "fast_ddc.h"
+int elrs_fast = 1;
+void IRAM_ATTR fast_first(const uint32_t *w, int16_t *out, int n, int16_t *state) { if (n > 0) s3_fast_s1(w, out, n, state, fast_tab); }
+enum { FAST_MAX = 2100 };            // a recording has at most 2048 samples at 2 MS/s and at least 3000 at 4 MS/s: the number tells which filter made it
 // Entry points: use the vector version once it has matched the plain one, otherwise (or when switched off) the plain one.
 int elrs_lora_stage1_auto(const uint32_t *words, int n, int16_t *dst) {
+    if (elrs_fast && elrs_vec_ddc && elrs_vec_s1_diff >= 0) { int16_t st[16] __attribute__((aligned(16))) = {0}; fast_first(words, dst, n / 8, st); return n / 8; }
     if (!elrs_vec_ddc || elrs_vec_s1_diff > 40) return elrs_lora_stage1_words_fs4(words, n, dst);
     int16_t state[8] __attribute__((aligned(16))) = {0}, x0[2];
     const int m = n / 4 - 1;
@@ -133,6 +138,7 @@ void elrs_vec_stage23_check(int16_t *s1, int16_t *dst, void *fscratch) {
     elrs_vec_s23_permille = nf != ny || nf < 100 ? 1000 : (int)(1000 * sqrtf(es / (ss + 1)));
 }
 int elrs_lora_stage23_auto(const int16_t *s1, int m, int16_t *dst, void *fscratch) {
+    if (m <= FAST_MAX) { elrs_fast_t f; fast_start(&f); while (fast_part(&f, s1, 0, m, dst, ELRS_MAX_CH_SAMP)) if (f.at + 8 > m) break; return f.out; }
     if (!elrs_vec_ddc || elrs_vec_s23_permille > 300 || elrs_vec_s23_permille < 0) return elrs_lora_stage23_q16(s1, m, dst, fscratch);
     return elrs_vec_stage23(s1, m, dst);
 }

@@ -95,6 +95,13 @@ extern int elrs_simd_dechirp, elrs_simd_dechirp_ok;
 int elrs_lora_stage1_auto(const uint32_t *words, int n, int16_t *dst);
 int elrs_lora_stage23_auto(const int16_t *s1, int m, int16_t *dst, void *fscratch);
 extern int elrs_vec_ddc, elrs_vec_s1_diff, elrs_vec_s23_permille;
+// The lighter filters: 16 -> 2 -> 1.625 MS/s (fast_ddc.h). elrs_fast: 1 use them at 250 and 500 Hz.
+typedef struct { int at, ph, out, max; } elrs_fast_t;
+extern int elrs_fast;
+void fast_init(void); void fast_start(elrs_fast_t *f); int fast_need(const elrs_fast_t *f);
+bool fast_part(elrs_fast_t *f, const int16_t *s1, int first, int end, int16_t *dst, int max);
+void s3_fast_s1(const uint32_t *w, int16_t *out, int n, int16_t *state, const int16_t *tab);
+void fast_first(const uint32_t *w, int16_t *out, int n, int16_t *state);      // n outputs from 8 samples each; state: 16 values, zero at the start
 void elrs_vec_stage23_check(int16_t *s1, int16_t *dst, void *fscratch);
 extern int elrs_bench[6];
 typedef struct { int n0, p, out, max; } elrs_vec23_t;
