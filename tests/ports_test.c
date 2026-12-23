@@ -37,9 +37,8 @@ static void nothing(const char *f, ...) {}
 #define pdMS_TO_TICKS(x) (x)
 #define vTaskDelay(x) ((void)0)
 #define esp_timer_get_time() clock_us
-typedef void *esp_timer_handle_t; typedef struct { void (*callback)(void *); const char *name; } esp_timer_create_args_t;
-static int esp_timer_create(const esp_timer_create_args_t *a, esp_timer_handle_t *h) { *h = pulse; return 0; }
-static int esp_timer_start_periodic(esp_timer_handle_t h, int us) { return 0; }
+#define xTaskCreatePinnedToCore(run, ...) ((void)(run), 1)
+#define pdPASS 1
 typedef int ledc_channel_t, ledc_timer_bit_t, gpio_num_t, nvs_handle_t;
 typedef struct { int speed_mode, duty_resolution, timer_num, freq_hz, clk_cfg; } ledc_timer_config_t;
 typedef struct { int gpio_num, speed_mode, channel, timer_sel, duty, hpoint; } ledc_channel_config_t;
@@ -86,8 +85,8 @@ static int trust(void) {
     printf("        noise packets that fit the checksum: %d in %d losses of 1 s, reached the outputs: %d\n", all, LOSSES, moved);
     return bad + check(moved < LOSSES / 5000, "outputs: noise after a loss counts less than once in 5000 losses");
 }
-// ms of link (one packet every 4 ms) or silence, the outputs' timer every 5 ms.
-static void run(int ms, const uint8_t *p) { for (int k = 0; k < ms; k++) { clock_us += 1000; if (p && k % 4 == 0) out_values(p, k / 4, false, clock_us); if (k % 5 == 0) out_tick(NULL); } }
+// ms of link (one packet every 4 ms) or silence, the outputs' task every 5 ms.
+static void run(int ms, const uint8_t *p) { for (int k = 0; k < ms; k++) { clock_us += 1000; if (p && k % 4 == 0) out_values(p, k / 4, false, clock_us); if (k % 5 == 0) out_tick(); } }
 static bool is(int a, int b, int c) { return abs(pulse[0] - a) < 2 && abs(pulse[1] - b) < 2 && abs(pulse[2] - c) < 2; }
 static int outputs(void) {
     int bad = 0; uint8_t on[8], off[8]; const int v[4] = {1023, 512, 1023, 512}; sticks(on, v, true); sticks(off, v, false);

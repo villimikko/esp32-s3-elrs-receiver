@@ -28,6 +28,13 @@ its source. The chips have separate folders; a version says which of them it cha
   The receiver's own noise did not change. `TXREST 0 100 0` turns the first two off.
 - The signal strength and signal-to-noise figures sent to the radio come from the recorded packet; the chip's own meter was wrong after replies.
 
+**Classic ESP32: outputs, cooler**
+- CRSF or SBUS on GPIO19 and up to four servo outputs with failsafe, off as delivered (`TXSER`, `TXOUT`, see the README). A packet that differs much from the last one
+  counts only when the next one agrees, so noise after a lost link does not move anything. Not tried with real servos or a flight controller.
+- At 250 Hz the receiver is off 71 % of the time and core 0 sleeps 50 % of the time (before: 0 %), with the same number of packets. The temperature was not measured. `TXREST 0`
+  and `TXNAP 0` turn this off.
+- Signal strength and signal-to-noise come from the recorded packet, as on the ESP32-S3.
+
 ## v0.2.0 (23 December 2026): ESP32-S3 only
 
 **Fixed**

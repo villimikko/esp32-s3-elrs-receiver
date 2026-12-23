@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Servo and motor controller outputs: 50 Hz pulses of 988 to 2012 us from the stick values, and a failsafe. The simple form of the ESP32-S3's outputs.h.
-// Nothing is driven until an output is set up with TXOUT, and no pulses are sent before the first packets. The pulses come from hardware (LEDC). One timer
-// does all changes, apart from the receiver code: if packets stop for out_fs_ms, for any reason, it goes to the failsafe value by itself.
+// Nothing is driven until an output is set up with TXOUT, and no pulses are sent before the first packets. The pulses come from hardware (LEDC). A small
+// task of its own does all changes, apart from the receiver code: if packets stop for out_fs_ms, for any reason, it goes to the failsafe value by itself. It runs
+// on core 1, before the decoder: on core 0 it would now and then delay the start of a recording and cost packets (measured: up to 6 %).
 #pragma once
 #include "channels.h"
 #include "driver/ledc.h"
@@ -11,7 +12,7 @@ typedef struct { uint8_t gpio, ch; uint16_t fs_us; uint8_t reverse, arm; } out_c
 static out_cfg_t out_cfg[OUT_MAX]; static uint16_t out_fs_ms = 400, out_now[OUT_MAX];
 static portMUX_TYPE out_mux = portMUX_INITIALIZER_UNLOCKED;          // for everything in the next line
 static uint16_t chan[CHANNELS]; static uint8_t chan_power; static bool chan_armed, out_was_off, out_seen; static int64_t out_t;       // values and time of the last packet that counts
-static volatile bool out_lost = true; static unsigned out_failsafes; static int out_fs_took; static esp_timer_handle_t out_timer;
+static volatile bool out_lost = true; static unsigned out_failsafes; static int out_fs_took;
 static trust_t out_trust;
 // From the decoder, for every checked control packet of the locked link. Returns false if it does not count (channels.h).
 static bool out_values(const uint8_t p[8], int32_t slot, bool hybrid, int64_t now) {
@@ -34,8 +35,8 @@ static void out_write(int k, int us) {
     ledc_set_duty(LEDC_LOW_SPEED_MODE, (ledc_channel_t)k, (uint32_t)(((uint64_t)us * OUT_HZ * (1u << OUT_BITS) + 500000) / 1000000));
     ledc_update_duty(LEDC_LOW_SPEED_MODE, (ledc_channel_t)k);
 }
-static void out_tick(void *arg) {
-    (void)arg; uint16_t ch[CHANNELS];
+static void out_tick(void) {
+    uint16_t ch[CHANNELS];
     portENTER_CRITICAL(&out_mux);
     memcpy(ch, chan, sizeof ch); const bool seen = out_seen, armed = out_was_off && chan_armed; const int64_t age = esp_timer_get_time() - out_t;
     portEXIT_CRITICAL(&out_mux);
@@ -59,9 +60,10 @@ static bool out_start(int k) {
     const ledc_channel_config_t l = {.gpio_num = c.gpio, .speed_mode = LEDC_LOW_SPEED_MODE, .channel = (ledc_channel_t)k, .timer_sel = LEDC_TIMER_0, .duty = 0, .hpoint = 0};
     out_now[k] = 0; return ledc_channel_config(&l) == ESP_OK;
 }
-static bool out_watch(void) {          // the timer runs only when an output or the serial port is in use
-    const esp_timer_create_args_t a = {.callback = out_tick, .name = "outputs"};
-    return out_timer || (esp_timer_create(&a, &out_timer) == ESP_OK && esp_timer_start_periodic(out_timer, 5000) == ESP_OK);
+static void out_run(void *arg) { (void)arg; for (;;) { out_tick(); vTaskDelay(pdMS_TO_TICKS(5)); } }
+static bool out_watch(void) {          // runs only when an output or the serial port is in use
+    static bool on; if (!on) on = xTaskCreatePinnedToCore(out_run, "outputs", 2048, NULL, 6, NULL, 1) == pdPASS;
+    return on;
 }
 static void out_load(void) {
     nvs_handle_t h; size_t n = sizeof out_cfg;
