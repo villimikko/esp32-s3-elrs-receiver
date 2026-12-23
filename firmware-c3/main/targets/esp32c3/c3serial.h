@@ -60,7 +60,7 @@ static void run_say(const char *fmt, ...) {
 static void run_status(void) {
     run_say("RUN state=%d hz=%d lq=%d rssi=%d snr=%d failsafe=%d | %u/s packets=%u control=%u | ms: first lock=%u control=%u relock=%u | locks=%u back=%u lost=%u failsafes=%u rate=%u",
         R.state, R.state ? rp->hz : 0, R.ok ? R.link.lq : 0, R.link.rssi, R.link.snr, !R.ok, R.sec_i, R.packets, R.sticks, R.first_ms, R.ctrl_ms, R.relock, R.locks, R.back, R.losses, R.failsafes, R.changes);
-    run_say(" | gate opened=%u jumps=%u far=%u repaired=%u/%u | catch=%u place=%u hits=%u late=%lu busy=%lu us up=%lu ms reset=%d stack=%u\n", R.gate.opened, R.gate.jumps, R.gate.far, R.fixed, R.tried, R.catches, R.places, R.hits, R.late, R.busy_max, run_ms() - R.up_ms, (int)esp_reset_reason(), (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    run_say(" | gate opened=%u jumps=%u far=%u repaired=%u/%u | catch=%u place=%u ghosts=%u hits=%u late=%lu busy=%lu us up=%lu ms reset=%d stack=%u\n", R.gate.opened, R.gate.jumps, R.gate.far, R.fixed, R.tried, R.catches, R.places, R.ghosts, R.hits, R.late, R.busy_max, run_ms() - R.up_ms, (int)esp_reset_reason(), (unsigned)uxTaskGetStackHighWaterMark(NULL));
     R.busy_max = 0;
 }
 static bool run_query(const char *l) {

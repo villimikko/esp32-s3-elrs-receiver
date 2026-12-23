@@ -9,7 +9,7 @@ enum { RUN_FAILSAFE = 500, RUN_LOST = 150, HOLD_FOR = 12000, HOLD_EVERY = 50 }; 
 typedef struct { uint32_t t; int perf, frac, n, idx, c16, rate; } place_t;            // where the link is: time of slot n's first down-chirp, interval in 1/64 cycles, hop, frequency offset
 static struct {
     place_t at; int state, perf_mean, cals, csum, guess; uint32_t last_ms, hold_ms, since, deaf_ms, cut_ms, busy_max, late; int next, lost_ms, turn, centre;      // state 0 searching, 1 locked, 2 searching with the old place kept
-    bool deaf, hybrid, stop, fresh, ok; unsigned fixed, tried, packets, sticks, locks, back, losses, failsafes, changes, catches, places, hits, sec_n, sec_i, first_ms, ctrl_ms, relock; int32_t hit_n; uint32_t hit_ms, up_ms;
+    bool deaf, hybrid, stop, fresh, ok; unsigned fixed, tried, packets, sticks, locks, back, losses, failsafes, changes, catches, places, hits, sec_n, sec_i, first_ms, ctrl_ms, relock, ghosts; int32_t hit_n; uint32_t hit_ms, up_ms;
     uint16_t chan[CHANNELS]; uint8_t power; link_info_t link; gate_t gate;
 } R;
 static inline uint32_t run_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
@@ -32,6 +32,9 @@ static bool run_sync(const lora_pkt_t *o) { return (o->p[0] & 3) == 2 && o->init
 static bool run_right(const lora_pkt_t *o, int n, int idx) {
     return (o->p[0] & 3) == 2 ? run_sync(o) && o->p[1] == idx && o->p[2] == (n & 255) : (o->init ^ c3_seed) == (n & 255);
 }
+// A strong transmitter is also heard 16 channels away, with nothing odd about it: the chip samples at 16 MS/s and its filter lets some through. For a loud
+// packet those channels' places are tried too.
+static bool run_ghost(int a, int b, bool loud) { return a == b || (loud && (a - b == 16 || b - a == 16)); }
 // Record and decode the slot at p. False: too late or nothing there. *early: 1/16 chips. fix: with error correction (takes up to 3 ms more).
 static bool run_slot(const place_t *p, lora_pkt_t *o, int *early, bool fix) {
     const uint32_t at = p->t + (uint32_t)(UNIT(9 * SYM / 4) - 24 * 160); W.on = false; c3_hop(c3_seq[p->idx]);
@@ -61,7 +64,7 @@ static bool run_catch(int ch, uint32_t start, int first, bool weak, place_t *p) 
             const int sh = a == 0 ? 0 : a == 1 ? -SYM / 2 : SYM / 2; const int32_t at = s + 13 * SYM / 4 + sh;
             if (at < 40 || !lora_track(at, c16, &o, &early)) continue;
             const bool sync = run_sync(&o); if (!sync && !c3_good(&o)) continue;
-            *p = (place_t){.t = r0 + (uint32_t)(UNIT(s + sh) - early * 12), .n = sync ? o.p[2] : (o.init ^ c3_seed) & 255, .idx = sync && c3_seq[o.p[1]] == ch ? o.p[1] : -1, .c16 = c16, .rate = rate};
+            *p = (place_t){.t = r0 + (uint32_t)(UNIT(s + sh) - early * 12), .n = sync ? o.p[2] : (o.init ^ c3_seed) & 255, .idx = sync && run_ghost(c3_seq[o.p[1]], ch, L_q >= 128) ? o.p[1] : -1, .c16 = c16, .rate = rate};
             p->perf = (SLOT_OF(rate) - (L_mirror ? -c16 : c16) / 5) * 64; return true;
         }
         start = r0 + (uint32_t)UNIT(s - 10 * SYM); do start += SLOT_OF(rate); while ((int32_t)(start - CYC()) < 1600);
@@ -70,12 +73,13 @@ static bool run_catch(int ch, uint32_t start, int first, bool weak, place_t *p) 
 }
 // The channel comes three times in the hop sequence. Follow all three places at once until one of them has packets on three more hops: that is the link.
 // (A wrong place gets one only by a neighbouring channel, about 1 in 15 hops, and control data also needs a SYNC packet with the right place.)
-static bool run_place(place_t *p, int ch) {
-    struct { int idx, got, hops, bad, last; } c[4]; int n = 0, turn = 0; R.places++;
-    for (int i = 0; i < 240 && n < 4; i++) if (p->idx >= 0 ? i == p->idx : c3_seq[i] == ch) { c[n].idx = i; c[n].got = c[n].hops = c[n].bad = 0; c[n++].last = -1; }
+static bool run_place(place_t *p, int ch, bool loud) {
+    struct { int idx, got, hops, bad, last; bool ghost; } c[10]; int n = 0, turn = 0; R.places++;
+    for (int g = 0; g <= loud; g++) for (int i = 0; i < 240 && n < 10; i++) if ((c3_seq[i] != ch) == g && (p->idx >= 0 ? i == p->idx : run_ghost(c3_seq[i], ch, loud))) {
+        c[n].idx = i; c[n].got = c[n].hops = c[n].bad = 0; c[n].ghost = g; c[n++].last = -1; }
     const int start = p->n; if (!n) return false;
     p->idx = 0;
-    while (p->n - start < 48) {
+    while (p->n - start < (n > 4 ? 96 : 48)) {
         do { run_forward(p); if ((p->n & 3) == 0) for (int i = 0; i < n; i++) c[i].idx = (c[i].idx + 1) % 240; } while ((int32_t)(p->t + TO_REC - CYC()) < 55000 || p->n >> 2 == start >> 2);
         if (!run_pump()) return false;
         int k = -1; for (int i = 0; i < n; i++) if (c[i].bad < 6 && c[i].got && (k < 0 || c[i].got > c[k].got)) k = i;
@@ -84,7 +88,7 @@ static bool run_place(place_t *p, int ch) {
         place_t q = *p; q.idx = c[k].idx; lora_pkt_t o; int early;
         if (!run_slot(&q, &o, &early, true) || !run_right(&o, q.n, q.idx)) { c[k].bad++; continue; }
         p->t -= (uint32_t)(early * 12); c[k].bad = 0; c[k].got++; if (c[k].last != q.n >> 2) { c[k].last = q.n >> 2; c[k].hops++; }
-        if (c[k].hops >= 3 && c[k].got >= 5) { p->idx = c[k].idx; return true; }
+        if (c[k].hops >= 3 && c[k].got >= 5) { p->idx = c[k].idx; R.ghosts += c[k].ghost; return true; }
     }
     return false;
 }
@@ -136,7 +140,7 @@ static void run_search(void) {
         }
     }
     if (!got) return;
-    run_rate(p.rate); if (!run_place(&p, ch)) return;
+    run_rate(p.rate); if (!run_place(&p, ch, L_q >= 128)) return;
     if (run_same(&p)) run_back(); else run_begin(&p);
 }
 // A good packet in its slot.

@@ -39,7 +39,7 @@ static void c3_record(const uint8_t *p, int slot, int idx) { record_frame(&H, p,
 static void c3_filter(unsigned n, int step, int b) { uint32_t *const out = b ? box : IQ_BUFFER; c3_box(b ? IQ_BUFFER : IQ_BUFFER - 16384, out, (int)n / 8, step); L_buf = out; L_n = (int)n / 8; }
 
 // The transmitter: packet k starts at t0 + k * interval; slot number and place in the hop sequence run on from n0, i0.
-static struct { bool on; int rate, n0, i0, next; double t0, amp, offset; long sent; } X;
+static struct { bool on; int rate, n0, i0, next; double t0, amp, offset, ghost; long sent; } X;
 static double air_noise = 20; static float noise_tab[65536], sine[4096];
 static double tx_interval(void) { return 160e6 / X.rate * (1 + 4e-6); }
 static void tx_packet(long k, uint8_t *p, int *ch) {
@@ -55,15 +55,15 @@ static bool c3_rec(uint32_t t0, unsigned n, int b) {
     for (unsigned i = 0; i < n; i++) { z = z * 1664525u + 1013904223u; re[i] = noise_tab[z >> 16]; im[i] = noise_tab[z & 65535]; }
     if (X.on) for (long k = (long)floor((from - X.t0) / tx_interval()), e = k + 1; k <= e; k++) {
         if (k < 0) continue;
-        uint8_t p[8], code[80]; int ch, m = 0; tx_packet(k, p, &ch); const int sf = X.rate == 500 ? 5 : 6; if (abs(ch - tuned) > 7) continue;
+        uint8_t p[8], code[80]; int ch, m = 0; tx_packet(k, p, &ch); const int sf = X.rate == 500 ? 5 : 6; int away = ch - tuned; const bool ghost = abs(abs(away) - 16) <= 7; if (ghost) away -= away > 0 ? 16 : -16; if (abs(away) > 7) continue;       // sampling at 16 MS/s: also heard 16 channels away
         while (m < (sf == 6 ? 14 : 12)) code[m++] = 0;
         code[m++] = 8; code[m++] = 16; code[m++] = 200; code[m++] = 200; code[m++] = 201; code[m++] = 1; code[m++] = 1; m += encode_li_any(p, code + m, sf, sf == 6 ? 8 : 6);
         const double S = (1 << sf) / 812500.0 * 16e6; double t = (X.t0 + (double)k * tx_interval() - from) / 10, ph = 0;      // in samples
         for (int s = 0; s < m; s++) {
             const double len = code[s] == 201 ? S / 4 : S, at = code[s] >= 200 ? 0 : (double)code[s] / (1 << sf);
             for (long i = t < 0 ? 0 : (long)ceil(t); i < (long)n && i < t + len; i++) {
-                const double x = ((double)i - t) / S + at, f = .8125 / 16 * (x - floor(x) - .5) * (code[s] >= 200 ? -1 : 1) * (L_mirror ? -1 : 1) + (ch - tuned) / 16. + X.offset / 16e6; ph += f; ph -= floor(ph);
-                const int a = (int)(ph * 4096) & 4095; re[i] += (float)X.amp * sine[(a + 1024) & 4095]; im[i] += (float)X.amp * sine[a];
+                const double x = ((double)i - t) / S + at, f = .8125 / 16 * (x - floor(x) - .5) * (code[s] >= 200 ? -1 : 1) * (L_mirror ? -1 : 1) + away / 16. + X.offset / 16e6; ph += f; ph -= floor(ph);
+                const int a = (int)(ph * 4096) & 4095; re[i] += (float)(ghost ? X.amp * X.ghost : X.amp) * sine[(a + 1024) & 4095]; im[i] += (float)(ghost ? X.amp * X.ghost : X.amp) * sine[a];
             }
             t += len;
         }
@@ -98,9 +98,10 @@ static void link_number(void) {                                     // any link,
 static void fresh(void) { memset(&R, 0, sizeof R); memset(find_floor, 0, sizeof find_floor); R.at.rate = 250; R.up_ms = R.since = R.last_ms = run_ms(); link_number(); last_sticks = 0; }
 int main(void) {
     FM = &fine_store; c3_agc = true;
+    X.ghost = getenv("GHOST") ? atof(getenv("GHOST")) : .1;       // 20 dB weaker
     char s[200]; srand(5); for (int i = 0; i < 65536; i++) { const double u = (rand() + 1.) / (RAND_MAX + 2.), v = (rand() + 1.) / (RAND_MAX + 2.); noise_tab[i] = (float)(air_noise * sqrt(-2 * log(u)) * cos(2 * M_PI * v)); }
     for (int i = 0; i < 4096; i++) sine[i] = (float)sin(2 * M_PI * i / 4096);
-    static const struct { int rate; double snr; int limit; } first[] = {{250, 20, 400}, {500, 20, 400}, {250, 0, 2500}, {500, 2, 1500}, {250, -4, 12000}};
+    static const struct { int rate; double snr; int limit; } first[] = {{250, 34, 400}, {500, 34, 400}, {250, 0, 2500}, {500, 2, 1500}, {250, -4, 12000}};
     for (unsigned m = 0; m < 5; m++) {
         int sum = 0, worst = 0, ok = 0, n = m < 2 ? 12 : 8;
         for (int k = 0; k < n; k++) { X.on = false; fresh(); run_for(30); const uint32_t t = run_ms(); tx_start(first[m].rate, first[m].snr); ok += until_lock(30000) && rp->hz == first[m].rate; const int d = (int)(run_ms() - t); sum += d; if (d > worst) worst = d; }
