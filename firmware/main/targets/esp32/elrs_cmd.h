@@ -1159,11 +1159,16 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                 for (unsigned i = 0; i < sizeof elrs_rates / sizeof *elrs_rates; i++) if (elrs_rates[i].code == rate_next) jump = rate_next;
                 rate_next = 0;
             }
-            if (jump || (rate_force ? rp->code != rate_force || rate_again : !dual.locked && tw0 - rate_t > (rp == rate_last ? 2 : 1) * rate_dwell)) {      // nothing found: next rate; longest at the last good one
+            if (jump || (rate_force ? rp->code != rate_force || rate_again : !dual.locked && tw0 - rate_t > rate_dwell)) {      // nothing found: next rate
                 int tk[2]; for (int q = 0; q < nbuf; q++) xQueueReceive(dual_free, &tk[q], portMAX_DELAY);
                 while (clean_worker_busy || uxQueueMessagesWaiting(dual_jobs)) vTaskDelay(1);        // the last packet of the old rate may still be in the decoder
                 rate_again = false; probe = false; fine_sf = 0; hold.on = false;
-                do rp = rp == elrs_rates + sizeof elrs_rates / sizeof *elrs_rates - 1 ? elrs_rates : rp + 1; while ((jump && rp->code != jump) || (rate_force && rp->code != rate_force));
+                // Searching: after every other rate the last good one again, because the transmitter is most likely still there.
+                static const elrs_rate_t *scan;
+                if (!jump && !rate_force && rate_last && rp != rate_last) { scan = rp; rp = rate_last; }
+                else { if (!jump && !rate_force && scan) rp = scan;
+                    do rp = rp == elrs_rates + sizeof elrs_rates / sizeof *elrs_rates - 1 ? elrs_rates : rp + 1; while ((jump && rp->code != jump) || (rate_force && rp->code != rate_force));
+                    if (!jump && !rate_force && rp == rate_last) rp = rp == elrs_rates + sizeof elrs_rates / sizeof *elrs_rates - 1 ? elrs_rates : rp + 1; }
                 portENTER_CRITICAL(&dual.mux);
                 combo.rx = (history_t){0}; dual.phase = dual.locked = false; dual.nonce_stage = 0; dual.fail_run = 0;
                 combo.inhibited = false;        // the last SYNC of the old rate already names the new one, and blocks replies

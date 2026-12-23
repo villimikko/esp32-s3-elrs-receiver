@@ -51,7 +51,7 @@ With a stock **RadioMaster Boxer** (ELRS 4.x, same room, telemetry 1:16), while 
 | 250 Hz | 234 of 234 | 1129 of 1130 | 169 of 172 (72 seconds) |
 | 500 Hz | 430 of 469 (468 when only listening) | 1869 of 1873 | 156 of 158 (one minute) |
 
-It finds the mode by itself, but listens 12 seconds for each of the ten (25 for the last good one), so a change can take about two minutes; `TXRATE n`
+It finds the mode by itself: it listens 5 to 13 seconds per mode and returns to the last good one after every other, so a restart takes seconds, a change to an unannounced mode up to about three minutes; `TXRATE n`
 is quicker, see below. It follows the telemetry ratio and confirms uplink data. With Model Match on, it reads the radio's receiver number and reports a match after `MODEL n`; how the radio shows this has not been checked.
 
 ### All modes on the ESP32-S3
