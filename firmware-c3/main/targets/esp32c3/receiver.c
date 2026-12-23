@@ -177,12 +177,14 @@ static void elrs_replyf(const char *fmt, ...) {
 #include "elrs_setup.h"
 
 #include "c3link.h"
+#include "c3serial.h"
 #define BURST_ID       "C3SDR"
 #define BURST_MAX_RATE 6
 #include "burst_commands.h"
 
 static void handle_command(char *line) {
     if (c3_link_command(line)) return;
+    if (run_command(line)) return;
     if (burst_version_command(line)) return;
     if (burst_gpio_command(line)) return;
 #ifdef RING_PROBE
@@ -245,5 +247,6 @@ void app_main(void) {
     (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
     ESP_ERROR_CHECK(usb_serial_jtag_driver_uninstall());
     burst_serial_init();
-    burst_serial_serve(handle_command);
+    run_start();
+    burst_serial_serve(run_handle, run_idle);
 }

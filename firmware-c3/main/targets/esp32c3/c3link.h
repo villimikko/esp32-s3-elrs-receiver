@@ -36,14 +36,7 @@ static void c3_tune(int ch) {
     phy_set_freq(2400 + ch, 400); c3_full++; c3_uses[ch] = 0; c3_cap[ch] = c3_pll_ok() ? rom2_read_pll_cap() : 0;
 }
 static void c3_hop(int ch) { const uint32_t c = CYC(); c3_tune(ch); const uint32_t d = CYC() - c; F.hop_n++; F.hop_sum += d / 160; if (d > F.hop_max) F.hop_max = d; }
-// Error correction of the last packet goes on while the next one is recorded: it uses only ordinary memory, which does not disturb a recording
-// (reading the other recording bank does). left: cycles until the processor is needed.
-static struct { bool on; int res, idx, n; lora_pkt_t o; uint32_t cost[3]; } W;      // res: 1 good, -1 lost; cost: longest time of a symbol, the metrics, a round
-static void HOT c3_work(int32_t left) {
-    if (!W.on || W.res) return;
-    const int s = FM->step - fine_symbols(FM->cr), kind = s < 0 ? 0 : s == 0 ? 1 : 2; if (left < (int32_t)W.cost[kind] + 800) return;
-    const uint32_t c = CYC(); W.res = fine_step(&W.o); const uint32_t d = CYC() - c; if (d > W.cost[kind]) W.cost[kind] = d;
-}
+#include "c3work.h"
 // Record n dump words at 16 MS/s from cycle count t0 on.
 // bank 1 is IQ_BUFFER; bank 0 (64 KB below it) is used for the packet before a reply, which plays from bank 1.
 static bool HOT c3_rec(uint32_t t0, unsigned n, int bank) {
@@ -65,16 +58,6 @@ static uint32_t c3_power;                                          // of the las
 #define UNIT(u) ((int32_t)((int64_t)(u) * 80 / 13))        // 1/13 sample at 2 MS/s in CPU cycles
 static bool c3_good(const lora_pkt_t *o) { return (o->p[0] & 3) == 2 ? false : ((o->init ^ c3_seed) & 0x3f00) == 0; }
 #define HOME 50
-static uint8_t c3_try = 14;                                      // tests: 2 error correction, 4 gain by itself, 8 offset measured again, 16 error correction for every packet
-// Gain in three steps. 48 hears best; with a strong signal 36 and 26 leave room for Wi-Fi bursts, which otherwise drive the converter to its limits and
-// take the packet with them. (33 and less hear 13 dB worse: only for the very strongest.)
-static const uint8_t c3_gains[3] = {48, 36, 26}; static bool c3_agc; static int c3_gain, c3_gain_n; static uint32_t c3_gain_sum;
-static void c3_set_gain(int g) { c3_gain = g; gain_code = c3_gains[g]; gain_apply(); c3_gain_n = 0; c3_gain_sum = 0; }
-static void c3_gain_step(int level) {
-    c3_gain_sum += (uint32_t)level; if (++c3_gain_n < 32) return;
-    const uint32_t mean = c3_gain_sum / 32; c3_gain_n = 0; c3_gain_sum = 0;      // full scale 262144
-    if (mean > 1600 && c3_gain < 2) c3_set_gain(c3_gain + 1); else if (mean < 60 && c3_gain > 0) c3_set_gain(c3_gain - 1);
-}
 static void HOT c3_follow(int seconds, int rate, int step) {
     memset(&F, 0, sizeof F); c3_reply_reset(rate); L_SF = rate == 500 ? 5 : 6; L_N = 1 << L_SF;
     const int SLOT = 160000000 / rate, LEAD = 24 * 160; const unsigned NREC = rate == 500 ? 9600 : 16000;
@@ -174,8 +157,11 @@ static void c3_speed(void) {
         elrs_replyf("SF%d in 0.1 us: open %lu box %lu symbol %lu tone %lu quick %lu keep %lu metric %lu round %lu\n", sf, c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]);
     }
 }
+#include "c3find.h"
+#include "c3scan.h"
 static bool c3_link_command(const char *l) {
     if (c3_reply_command(l)) return true;
+    if (c3_scan_command(l)) return true;
     unsigned a, b, c, d; int sec, rate, step = 0;
     if (sscanf(l, "UID8 %2x%2x%2x%2x", &a, &b, &c, &d) == 4) { const uint8_t u[6] = {0, 0, a, b, c, d}; c3_uid(u); reply("OK UID8\n"); return true; }
     if (!strcmp(l, "SPEED")) { if (FM) c3_speed(); return true; }

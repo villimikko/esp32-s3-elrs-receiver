@@ -7,5 +7,6 @@ status=$?
 chip() { gcc -O2 -Wall -Wno-unused-function -Wno-unused-variable "$@" -o "$out/chip" -lm && "$out/chip" || status=1; }      # decoders of the other chips
 chip -DCHIP_8266 -I../firmware-esp8266 chips_test.c
 chip -DCHIP_C3 -I../firmware-c3/main/targets/esp32c3 chips_test.c
+chip -finstrument-functions -I../firmware-c3/main/targets/esp32c3 c3_run_test.c      # its receiver loop with a made-up radio, 15 s
 chip -I../firmware-classic/main/elrs -I../firmware-classic/main/targets/esp32 chips_test.c ../firmware-classic/main/elrs/elrs_lora.c
 rm -r "$out"; exit $status

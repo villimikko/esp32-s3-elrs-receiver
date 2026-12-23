@@ -16,6 +16,9 @@ its source. The chips have separate folders; a version says which of them it cha
   less signal than before for half of the packets, at 250 and 500 Hz, and it corrects packets that lose up to four symbols to a Wi-Fi burst.
 - **ESP32-C3: some links were bad from start to end** (187 packets/s, sometimes 136): the measured frequency offset could end up 50 kHz wrong when the first packet
   heard was one of the late ones. Fixed; measuring the offset no longer costs packets either.
+- **The ESP32-C3 works as a receiver** and no longer only for a set time: starts at power-on, finds 250 or 500 Hz, follows a change of rate, comes back after a
+  loss, gives channels with a failsafe and CRSF or SBUS on GPIO4 (off by default), restarts if it hangs. First packet of the link after 0.06 to 1.7 s, mostly
+  0.2 s (before: 0.5 to 7 s). 500 Hz and the change of rate only on a PC so far.
 - The ESP8266 version stays as a demonstration and is not developed further.
 
 **Measured with this version** (one short run each, indoors, 23 December 2026)
