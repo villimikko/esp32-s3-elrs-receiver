@@ -445,6 +445,7 @@ static float dual_offs[16]; static int dual_nch;
 #endif
 #include "combo.h"
 #include "clean_whole.h"
+#include "clean_blank.h"
 #include "clean_stream.h"
 #include "slow_reply.h"
 // 250 and 500 Hz: a new lock is on trial until packets arrive on three later hops. The SYNC channel is in the hop list three times: without a SYNC
@@ -633,6 +634,7 @@ static void dual_worker(void *arg) {
                 if (j.split && !j.whole) { int fb = j.buf; xQueueSend(dual_free, &fb, 0); j.buf = -2; }
                 clean_ny = nyc;
                 if (j.split) clean_disturb(j.whole ? WHOLE_Q : (int16_t *)ELRS_Q16CH_ADDR, nyc);
+                if (j.split && combo.active) clean_blank(j.whole ? WHOLE_Q : (int16_t *)ELRS_Q16CH_ADDR, nyc);
                 clean_time(8, (int)(esp_timer_get_time()-tb));
                 soft_store = j.whole ? (int32_t *)WHOLE_SPEC : rp->sf == 5 && chwork && lossy16 > 640 ? (int32_t *)chwork : NULL; soft_n = 0;     // 500 Hz: only while packets are being lost, it takes time
                 const int tfix = R250_TFIX - (clean_exact ? (int)(j.late*SPS) : 0);
