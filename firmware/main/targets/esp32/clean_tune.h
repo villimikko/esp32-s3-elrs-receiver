@@ -44,7 +44,7 @@ static int clean_shift, clean_log, clean_prev=-1;   // launch shift in us; one T
 static uint8_t clean_bad[5];   // last rejected sync packet, bytes 1-4, and whether its UID bytes matched
 static int clean_bad_idx;
 // Per-channel share of confirmed data replies (0-255, smoothed), so data can avoid crowded channels.
-static uint8_t clean_score[80], clean_seen[80], clean_skips[80];
+static RTC_DATA_ATTR uint8_t clean_score[80], clean_seen[80], clean_skips[80];
 static int clean_data_ch=-1, clean_avoid=0;   // no measured gain, off
 static unsigned clean_resets, clean_moved, clean_restarts;   // 15 s resets, starts moved, messages started over
 static int clean_misses;

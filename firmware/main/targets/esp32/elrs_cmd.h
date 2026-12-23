@@ -397,6 +397,7 @@ static bool elrs_fhss_command(const char *line) {
 #include "freertos/semphr.h"
 typedef struct { int buf; int late; int early; bool whole;
                  bool slow, pipe; int wide, cand, ch;      // clean_stream.h: two at a time; time window, trial place in the hop list or -1, channel
+                 bool search;                               // the packet time is known only roughly: look for the start
                   int64_t t0; int32_t n_slot; float off; unsigned ncap; bool locked; bool ring; int exp_idx;
                  bool split; int ny; int rssi, snr_q4, latency; const int8_t *raw; } elrs_job_t;
 /* split jobs: core 0 has already channelised the burst into chbuf[buf] (ny samples); core 1 only searches/demods.
@@ -449,6 +450,7 @@ static float dual_offs[16]; static int dual_nch;
 // 250 and 500 Hz: a new lock is on trial until packets arrive on three later hops. The SYNC channel is in the hop list three times: without a SYNC
 // packet the places are tried one after the other.
 static volatile bool probe; static volatile uint8_t probe_id; static int probe_k[3], probe_n, probe_at, probe_hop, probe_tries, probe_hops, watch_n, watch_ok; static unsigned watch_sync;
+static unsigned places_fixed, pattern_drops; static bool hop_full; static int hop_last, hop_cur, hop_empty, hop_lone;      // packets in this hop, empty hops before it, lone full hops
 static unsigned probe_stat[4];       // locks started, passed, next place, given up
 #ifdef ELRS_Q16CH_ADDR
 #define FINE_MEM ((int16_t *)0x3fcb8c00u)      // 2 KB between the spectra and the chirp table of the replies
@@ -491,7 +493,7 @@ static int flrc_text(char *h, int n) {
 static int lossy16;         // share of lost packets lately, 4096 = all
 static int place_hits[3], place_hop[3], place_tries, trial, trial_ok;
 static void probe_start(int at, int hop) {
-    dual.idx_ref = probe_k[at]; probe_at = at; probe_hop = hop; probe_tries = probe_hops = 0; probe_id++; probe = true; watch_n = watch_ok = 0;
+    dual.idx_ref = probe_k[at]; probe_at = at; probe_hop = hop; probe_tries = probe_hops = 0; probe_id++; probe = true; watch_n = watch_ok = 0; hop_cur = hop_empty = hop_lone = 0; hop_full = false;
 }
 // How much longer the transmitter's slot is than ours (two crystals), as a fraction. Learned at any rate, needed where seconds pass between packets.
 static int64_t clock_at; static int32_t clock_n;
@@ -545,7 +547,7 @@ static void dual_worker(void *arg) {
                 }
                 if (flrc_ok && !j.locked && f.clear < own) flrc_ok = false;
                 if (flrc_ok) { flrc_seen = f; d[0].t_sfd = (int)(f.t + .5f); }
-            } else if (!j.locked && !dual.phase) {
+            } else if (!j.locked && (!dual.phase || j.search)) {
                 float sc; const int t = slow_find(STREAM_Q, j.ny, rp->sf, &sc), N = 2 << rp->sf;
                 clean_aq[0]++; decode = false;
                 if (t >= 0) {
@@ -587,9 +589,9 @@ static void dual_worker(void *arg) {
             }
             // The first packet may have leaked in from the next channel; then none of the 3 places is right. The right one answers whenever it is tried.
             if (!got && !j.locked && j.cand >= 0 && ++place_tries >= (rp->slow == 2 ? 24 : 12) && (j.n_slot >> rp->hop) - (dual.n_ref >> rp->hop) >= 9) dual.fail_run = 1000;
-            if (j.locked && trial) {                    // the first 32 slots after the lock: at least half must arrive
+            if (j.locked && trial) {                    // the first 32 slots after the lock
                 trial_ok += got;
-                if (!--trial && trial_ok < 16) {
+                if (!--trial && trial_ok < 8) {      // telemetry 1:2 leaves only 16 slots with a packet
                     portENTER_CRITICAL(&dual.mux);
                     combo.rx = (history_t){0}; dual.phase = dual.locked = false; dual.nonce_stage = 0; dual.fail_run = 0; dual.dbg_reset++;
                     portEXIT_CRITICAL(&dual.mux); got = false;
@@ -785,7 +787,7 @@ static void dual_worker(void *arg) {
             if (j.locked) { dual.misses++; clean_send(0,&j,&d[0]); }
             if (dual.r250 && !sfd_only_hit && dual.phase) {
                 /* lost: re-acquire after a run of failures (unlocked) or 1 s of failures (locked) */
-                if (++dual.fail_run > (dual.locked ? 250u : (rp->slow ? 13u << rp->hop : (unsigned)clean_acq_fails))) {
+                if (++dual.fail_run > (dual.locked ? 250u : (rp->slow == 1 && !dual.nonce_stage ? 82u << rp->hop : rp->slow ? 13u << rp->hop : (unsigned)clean_acq_fails))) {
                     portENTER_CRITICAL(&dual.mux);
                     combo.rx = (history_t){0}; dual.phase = false; dual.locked = false; dual.nonce_stage = 0; dual.fail_run = 0; dual.dbg_reset++;
                     portEXIT_CRITICAL(&dual.mux);
@@ -859,6 +861,11 @@ static void dual_worker(void *arg) {
                     if (type == 2) { clean_sync_ok++; if (init == (int)dual.base) clean_sync_full++; }
                     if (combo.active) {
                         int expected_index = (dual.idx_ref + (n_abs >> rp->hop) - (dual.n_ref >> rp->hop)) % 240;
+                        // A SYNC packet with our full key and slot number names the place in the hop list. It overrules ours.
+                        if (type == 2 && init == (int)dual.base && d[0].payload[5] == (uint8_t)combo.u4 && d[0].payload[1] < 240 && d[0].payload[1] != expected_index) {
+                            dual.idx_ref = ((dual.idx_ref + d[0].payload[1] - expected_index) % 240 + 240) % 240; expected_index = d[0].payload[1];
+                            probe = false; probe_id++; watch_n = watch_ok = 0; hop_lone = 0; watch_sync = combo.rx.match_count; places_fixed++;
+                        }
                         combo_record(d[0].payload,n_abs,t_sfd,expected_index,
                                      j.rssi,j.snr_q4,j.latency,!d[0].miss_bits);
                     }
@@ -891,7 +898,15 @@ static void dual_worker(void *arg) {
                 }
             } else {                    // a wrong place gives a few packets by chance: hardly any for 2048 slots and no SYNC packet: start again
                 watch_ok += good;
-                if (++watch_n >= 2048) { drop = watch_ok < 300 && combo.rx.match_count == watch_sync; watch_n = watch_ok = 0; watch_sync = combo.rx.match_count; }
+                // On a wrong place whole hops arrive now and then, where the channels agree or are neighbours, with nothing around them. Two such lone
+                // hops without normal reception between them: start again. A weak signal gives single packets, a fading one several hops in a row.
+                if (hop != hop_last) {
+                    if (hop_cur) { if (hop_empty < 3) hop_lone = 0; hop_full = hop_cur >= 3 && hop_empty >= 3; hop_empty = 0; }
+                    else if (++hop_empty == 3 && hop_full) { hop_full = false; if (++hop_lone >= 2) { drop = true; pattern_drops++; } }
+                    hop_last = hop; hop_cur = 0;
+                }
+                hop_cur += good;
+                if (++watch_n >= 2048) { drop |= watch_ok < 300 && combo.rx.match_count == watch_sync; watch_n = watch_ok = 0; watch_sync = combo.rx.match_count; }
             }
             if (drop) { combo.rx = (history_t){0}; dual.phase = dual.locked = false; dual.nonce_stage = 0; dual.fail_run = 0; dual.dbg_reset++; probe = false; }
             portEXIT_CRITICAL(&dual.mux);
@@ -1180,6 +1195,9 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             if (phase) {
                 j.early = !locked ? 60 : rp->sf == 7 ? -177 : 0;       // SF7 while locked: only the second sync chirp, or the time per packet is too short
                 j.wide = (int)(60 * SPS);       // the last packet is less than 0.3 s ago
+                // Only the packet time is known. At 50 Hz with telemetry the SYNC channel carries one packet per visit (every 3.2 s), so nothing follows on
+                // this hop. Keep recording on the packets' grid for one round of hops, early and long enough for the whole packet at any crystal error.
+                j.search = rp->slow == 1 && !locked && !stage; if (j.search) { j.early = 900; j.wide = (int)(900 * SPS); }
                 const int64_t first = t_ref + (int64_t)rp->aim - j.early;                                  // recording start for slot n_ref
                 n = n_ref + (int32_t)((now + (locked ? (rp->slow == 2 ? 70 : 110) : 200) - first) / rp->us) + 1;
                 if (n <= last_slot && last_slot - n < 8) n = last_slot + 1;

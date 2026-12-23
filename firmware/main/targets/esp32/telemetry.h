@@ -66,7 +66,7 @@ static void uplink_data(history_t *h, unsigned index) {
     h->ul_confirm = !h->ul_confirm; h->ul_count++;
 }
 
-static uint32_t clean_pos[17];          // packets received per position in the telemetry cycle (ratios up to 1:16), [16] = SYNC cycles
+static RTC_DATA_ATTR uint32_t clean_pos[17];          // packets received per position in the telemetry cycle (ratios up to 1:16), [16] = SYNC cycles
 
 #define RSSI_SETTLE_MS 55
 #define RSSI_BREAK_MS 2000               // no usable RSSI for this long: stop replying until there is one

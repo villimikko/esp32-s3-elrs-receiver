@@ -260,7 +260,8 @@ static inline bool elrs_s3_setup_pending(void) { uint8_t b; return usb_serial_jt
 extern void rfpll_set_freq(unsigned mhz, unsigned xtal, int khz, uint8_t code[4]), write_rfpll_sdm(const uint8_t code[4]);
 extern unsigned read_pll_cap(void);
 extern uint32_t (**g_phyFuns)(unsigned, unsigned, unsigned);
-static uint16_t s3_cap[100]; static uint8_t s3_cap_uses[100]; static int s3_quick = 1; static unsigned s3_quick_ok, s3_quick_bad, s3_full;
+static RTC_DATA_ATTR uint16_t s3_cap[100]; static RTC_DATA_ATTR uint8_t s3_cap_uses[100];       // slow memory: rarely used
+ static int s3_quick = 1; static unsigned s3_quick_ok, s3_quick_bad, s3_full;
 static bool s3_pll_ok(void) { return !((g_phyFuns[0x188/4](98, 1, 12) >> 2) & 3); }
 static bool s3_quick_tune(unsigned mhz, int khz) {
     const unsigned k = mhz - 2390;
