@@ -31,8 +31,5 @@ CONFIG_ESP_SDR_UART_BAUD=2000000
 # CONFIG_ESP_WIFI_NVS_ENABLED is not set
 # CONFIG_SPIRAM is not set
 
-# The hot code of both cores that runs from flash is about 17 KB: with 16 KB they keep evicting each other (1 to 2 us per miss). Costs 16 KB of RAM.
-CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
-
 # Frees about 5 KB of internal RAM: nothing time-critical allocates memory while the link runs.
 CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y
