@@ -135,7 +135,8 @@ static void ser_button_led(uint32_t now) {
 }
 // As on an ordinary receiver: nothing heard from the transmitter since power-on for wifi_after seconds: Wi-Fi page. Never after a link has been there (a loss
 // while driving), nor in bind mode, nor once somebody has given commands over USB. The page closes after 5 minutes and the receiver listens again.
-static uint8_t tx_auto=1; static uint16_t wifi_after=60; static bool usb_used, wifi_test;       // wifi_after 0: off
+static uint8_t tx_auto;            // replies from power-on: off until TXAUTO 1
+static uint16_t wifi_after=60; static bool usb_used, wifi_test;       // wifi_after 0: off
 static void ser_auto_wifi(uint32_t now) {
     static bool heard, begun; static uint32_t from; if (!begun) { begun=true; from=now; }
     if (out_seen || combo.rx.match_count) heard=true;
