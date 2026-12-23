@@ -59,7 +59,7 @@ static int run(int sf, int cr, bool mirrored, bool told, double offset, double *
         for (int i = 0; i < 8000; i++) w[i] = (uint32_t)(int32_t)lrint(500 * re[i]) << 16 | ((uint32_t)(int32_t)lrint(500 * im[i]) & 0xffffu);
         int32_t s; int c; lora_pkt_t o; int err; L_buf = w; L_n = 6000; L_rot = 0;
         if (!lora_sfd(&s, &c)) continue;
-        *cfo += c / (double)TRIES; bool ok = false; for (int a = -1; a <= 1 && !ok; a++) ok = lora_track(s + a * SYM / 2 + 13 * SYM / 4, c, -1, &o, &err) && !memcmp(o.p, p, 8);
+        *cfo += c / (double)TRIES; bool ok = false; for (int a = -1; a <= 1 && !ok; a++) ok = lora_track(s + a * SYM / 2 + 13 * SYM / 4, c, &o, &err) && !memcmp(o.p, p, 8);
         good += ok; (void)T; (void)sfd;
 #else
         static uint32_t w[16384]; static float ch[2 * 1700]; const double sfd = packet(p, sf, cr, 12, sign, offset, .3, 0); const int from = (int)((sfd + 2.75 * T) * FS);
@@ -82,7 +82,7 @@ static int run(int sf, int cr, bool mirrored, bool told, double offset, double *
 static int fine_test(void) {
     int failed = 0; static uint32_t w[34000]; static fine_mem_t mem; FM = &mem;
     for (int sf = 5; sf <= 6; sf++) for (int mirrored = 0; mirrored < 2; mirrored++) {
-        int good = 0, fixed = 0, from_noise = 0, off = 0; const int cr = sf == 6 ? 8 : 6, seed = 0x1234; const double T = (1 << sf) / 812500., fs = 16e6;
+        double db = 0; int good = 0, fixed = 0, from_noise = 0, off = 0; const int cr = sf == 6 ? 8 : 6, seed = 0x1234; const double T = (1 << sf) / 812500., fs = 16e6;
         for (int k = 0; k < TRIES; k++) {
             uint8_t p[8], code[40]; for (int i = 0; i < 8; i++) p[i] = (uint8_t)rand();
             p[0] &= ~3; const int slot = rand() & 255; for (int v = 0; v < 16384; v++) { p[0] = (uint8_t)((p[0] & 3) | (v >> 8) << 2); p[7] = (uint8_t)v; if (lora_init(p) == (seed ^ slot)) break; }      // give it the right CRC
@@ -94,12 +94,12 @@ static int fine_test(void) {
                 if (burst && i >= from && i < from + 4 * T * fs) { a += 250 * noise(); b += 250 * noise(); }
                 const int x = (int)fmax(-512, fmin(511, lrint(a))), y = (int)fmax(-512, fmin(511, lrint(b))); w[i] = ((uint32_t)x & 1023u) | ((uint32_t)y & 1023u) << 10;
             }
-            L_SF = sf; L_N = 1 << sf; L_mirror = mirrored; const int c = (int)lrint(16 * cfo * (mirrored ? -1 : 1) / 812500 * (1 << sf)) ; fine_t f = {{w, w + 16480}, {0, 16480}, {16380, 16380}, 24 * 16 * 13 + 9 * L_N * HALF / 2, c + 3, 0, 0, 0, 0, 0, 0};
+            L_SF = sf; L_N = 1 << sf; L_mirror = mirrored; const int c = (int)lrint(16 * cfo * (mirrored ? -1 : 1) / 812500 * (1 << sf)) ; fine_t f = {{w, w + 16480}, {0, 16480}, {16380, 16380}, 24 * 16 * 13 + 9 * L_N * HALF / 2, c + 3, 0, 0, 0, 0, 0, 0, 0, 0, 0};
             lora_pkt_t o; fine_open(&f); fine_time(&f); int r = fine_quick(&f, seed, slot, &o); const bool q = r; if (!r) { fine_keep(&f, cr, seed, slot); while (!(r = fine_step(&o))) {} }
-            r = r > 0; if (empty) from_noise += r; else { good += r && !memcmp(o.p, p, 8); fixed += burst && r && !q; int e; off += !burst && fine_offset(&f, &e) && abs(e + 3) <= 1; }
+            r = r > 0; if (empty) from_noise += r; else { good += r && !memcmp(o.p, p, 8); fixed += burst && r && !q; int e; off += !burst && fine_offset(&f, &e) && abs(e + 3) <= 1; if (!burst) db += 10 * log10(f.power / 64. / 900) / (TRIES / 2); }
         }
-        const bool ok = good >= TRIES * 3 / 4 - 4 && from_noise == 0 && fixed >= TRIES / 8 && off >= TRIES / 2 - 1; failed += !ok;
-        printf("%s  %s following, %d Hz, %s: %d of %d packets, %d of %d with a burst corrected, %d of %d offsets, %d from noise\n", ok ? "ok    " : "FAILED", NAME, sf == 6 ? 250 : 500, mirrored ? "mirrored" : "normal", good, TRIES * 3 / 4, fixed, TRIES / 4, off, TRIES / 2, from_noise);
+        const bool ok = good >= TRIES * 3 / 4 - 4 && from_noise == 0 && fixed >= TRIES / 8 && off >= TRIES / 2 - 1 && fabs(db) < 1.5; failed += !ok;
+        printf("%s  %s following, %d Hz, %s: %d of %d packets, %d of %d with a burst corrected, %d of %d offsets, strength %+.1f dB off, %d from noise\n", ok ? "ok    " : "FAILED", NAME, sf == 6 ? 250 : 500, mirrored ? "mirrored" : "normal", good, TRIES * 3 / 4, fixed, TRIES / 4, off, TRIES / 2, db, from_noise);
     }
     return failed;
 }

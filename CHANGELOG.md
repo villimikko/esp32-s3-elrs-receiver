@@ -11,6 +11,11 @@ its source. The chips have separate folders; a version says which of them it cha
   with a real transmitter on any chip.
 - **ESP32-C3: 244 instead of 196 packets/s at 250 Hz** with an ESP8285 transmitter module (246 sent). That module sends a packet 17 us late every 25 ms, and the
   decoder refused those. The ESP8266 code has the same change, not tried on the board.
+- **ESP32-C3: a new decoder for following the link** (`c3fine.h`). It uses the whole packet with error correction instead of only the half with the message bits, sets its
+  filter to each packet's exact time, removes the receiver's constant offset (often stronger than its noise) and sets the gain itself. On a PC with noise it needs 8 to 9 dB
+  less signal than before for half of the packets, at 250 and 500 Hz, and it corrects packets that lose up to four symbols to a Wi-Fi burst.
+- **ESP32-C3: some links were bad from start to end** (187 packets/s, sometimes 136): the measured frequency offset could end up 50 kHz wrong when the first packet
+  heard was one of the late ones. Fixed; measuring the offset no longer costs packets either.
 - The ESP8266 version stays as a demonstration and is not developed further.
 
 **Measured with this version** (one short run each, indoors, 23 December 2026)
