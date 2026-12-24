@@ -3,9 +3,11 @@
 Versions are `v0.x.y`: experimental, anything may still change (y: a small fix). Each one is a [release](https://github.com/villimikko/esp32-s3-elrs-receiver/releases) with
 its source. The chips have separate folders; a version says which of them it changes. Numbers were measured indoors on one board unless stated otherwise.
 
-## Not released yet
+## v0.3.2 (24 December 2026): the ESP32-S3 no longer loses 7 % of the packets
 
-- **ESP32-S3: about 7 % of the packets were lost in v0.3.0 and v0.3.1 when built from this repository** (about 230 instead of 246 packets/s at 250 Hz): the settings gave the chip a 16 KB
+Only a build setting of the ESP32-S3 changes. Tested on the bench only.
+
+- **ESP32-S3: v0.3.1 lost about 7 % of the packets when built from this repository** (about 230 instead of 246 packets/s at 250 Hz; v0.3.0 has the same setting, not measured): the settings gave the chip a 16 KB
   instruction cache, while the bench tests had run with 32 KB. Now the settings say 32 KB. If you have built before, delete `firmware/sdkconfig` first, or the old setting stays.
 
 ## v0.3.1 (24 December 2026): the ESP32-S3 finds the transmitter faster
