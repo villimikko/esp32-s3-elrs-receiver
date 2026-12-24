@@ -8,6 +8,8 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 CONFIG_FREERTOS_HZ=1000
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+# With 16 KB (the default) recordings start late now and then: 230 instead of 246 packets/s at 250 Hz.
+CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
 # CONFIG_PM_ENABLE is not set
 # Leave enough non-modem SRAM for static data and task stacks.
 # CONFIG_ESP_WIFI_IRAM_OPT is not set
