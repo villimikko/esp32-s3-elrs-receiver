@@ -49,7 +49,7 @@ static void c3_reply_reset(int rate) {
 }
 static bool HOT c3_ours(int slot) { return T.mode && T.rate_ok && H.denom >= 2 && !(slot & (H.denom - 1)); }
 static void c3_record(const uint8_t *p, int slot, int idx) {
-    uint32_t s = 0; for (int i = 0; i < 256; i++) { const int32_t w = (int32_t)L_buf[200 + 6 * i], a = w >> 16, b = (int16_t)w; s += (uint32_t)(a * a + b * b) >> 8; }
+    const uint32_t s = c3_power;
     const float full = 4096.f * 4096.f; T.level = (int)(10 * log10f((s + 1.f) / full));           // of full scale; the RSSI below is not calibrated
     const int q = L_q > 250 ? 250 : L_q < 1 ? 1 : L_q; const int snr = (int)(40 * log10f(q / (256.f - q)));
     int r = T.level - (int)gain_code; if (r > -26) r = -26; if (r < -120) r = -120;

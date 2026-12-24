@@ -217,8 +217,11 @@ idf.py -C firmware-c3 set-target esp32c3 build
 idf.py -C firmware-c3 -p /dev/ttyACM0 flash
 ```
 
-`BIND <your binding phrase>` stores the binding. `LINK 60 250` or `LINK 60 500` listens for 60 seconds at that rate and then prints the
-packet counts; it does not find the rate by itself. `TXON` before `LINK` turns telemetry replies on (off at boot); 500 Hz replies were tested on the air once,
+`BIND <your binding phrase>` stores the binding. From then on it works as a receiver from power-on: it finds 250 or 500 Hz by itself and comes back after a loss.
+`RUN?` shows the link and `TXSERCH?` the channels while it runs; any other command stops it, and it goes on 10 seconds after the last one (`STOP`: not until `RUN`
+or the next power-on). `TXSER 0` puts CRSF (420000 baud), `TXSER 2` SBUS on GPIO4, `TXSER -1` nothing (the default). Nothing comes out before the transmitter's
+first SYNC packet, which can take 5 seconds, nor when packets stop. The output was tested only with the chip listening to itself, not with a flight controller.
+`LINK 60 250` or `LINK 60 500` listens for 60 seconds at one rate and then prints the packet counts, for comparisons. `TXON` before `LINK` turns telemetry replies on (off at boot); 500 Hz replies were tested on the air once,
 for 15 seconds. A hardware watchdog restarts the chip if a reply hangs.
 
 **ESP8266** (4 MB flash, USB serial at 921600 baud). Needs the Arduino ESP8266 core 3.1.2; arduino-cli example:

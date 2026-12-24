@@ -169,7 +169,7 @@ static bool capture(unsigned n, unsigned divider, unsigned format) {
 #include "esp_heap_caps.h"
 #include "freertos/queue.h"
 static void elrs_replyf(const char *fmt, ...) {
-    char text[300]; va_list ap; va_start(ap, fmt);
+    char text[420]; va_list ap; va_start(ap, fmt);
     int len = vsnprintf(text, sizeof text, fmt, ap); va_end(ap);
     if (len > 0) (void)send_bytes(text, len < (int)sizeof text ? (size_t)len : sizeof text - 1);
 }
@@ -177,12 +177,14 @@ static void elrs_replyf(const char *fmt, ...) {
 #include "elrs_setup.h"
 
 #include "c3link.h"
+#include "c3serial.h"
 #define BURST_ID       "C3SDR"
 #define BURST_MAX_RATE 6
 #include "burst_commands.h"
 
 static void handle_command(char *line) {
     if (c3_link_command(line)) return;
+    if (run_command(line)) return;
     if (burst_version_command(line)) return;
     if (burst_gpio_command(line)) return;
 #ifdef RING_PROBE
@@ -245,5 +247,6 @@ void app_main(void) {
     (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
     ESP_ERROR_CHECK(usb_serial_jtag_driver_uninstall());
     burst_serial_init();
-    burst_serial_serve(handle_command);
+    run_start();
+    burst_serial_serve(run_handle, run_idle);
 }

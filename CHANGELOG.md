@@ -11,6 +11,18 @@ its source. The chips have separate folders; a version says which of them it cha
   with a real transmitter on any chip.
 - **ESP32-C3: 244 instead of 196 packets/s at 250 Hz** with an ESP8285 transmitter module (246 sent). That module sends a packet 17 us late every 25 ms, and the
   decoder refused those. The ESP8266 code has the same change, not tried on the board.
+- **ESP32-C3: a new decoder for following the link** (`c3fine.h`). It uses the whole packet with error correction instead of only the half with the message bits, sets its
+  filter to each packet's exact time, removes the receiver's constant offset (often stronger than its noise) and sets the gain itself. On a PC with noise it needs 8 to 9 dB
+  less signal than before for half of the packets, at 250 and 500 Hz, and it corrects packets that lose up to four symbols to a Wi-Fi burst.
+- **ESP32-C3: some links were bad from start to end** (187 packets/s, sometimes 136): the measured frequency offset could end up 50 kHz wrong when the first packet
+  heard was one of the late ones. Fixed; measuring the offset no longer costs packets either.
+- **The ESP32-C3 works as a receiver** and no longer only for a set time: starts at power-on, finds 250 or 500 Hz, follows a change of rate, comes back after a
+  loss, gives channels with a failsafe and CRSF or SBUS on GPIO4 (off by default), restarts if it hangs. First packet of the link after 0.06 to 1.7 s, mostly
+  0.2 s (before: 0.5 to 7 s). 500 Hz and the change of rate only on a PC so far.
+- **ESP32-C3: finding a strong transmitter.** Sampling at 16 MS/s, the chip also hears a strong transmitter 16 channels away, with nothing odd about the
+  packet, and then looked for the next ones in the wrong places. On the bench a third to a half of all searches began with such a ghost. Those channels are
+  tried too now.
+- **ESP32-C3: a scanner for the 2.4 GHz band** (`SCAN`, and `tools/scan.py` for a live picture on a computer).
 - The ESP8266 version stays as a demonstration and is not developed further.
 
 **Measured with this version** (one short run each, indoors, 23 December 2026)

@@ -19,7 +19,7 @@ typedef struct { uint8_t p[8]; int init, par_ok, par_n; } lora_pkt_t;
 // L_mirror turns the samples of the other kind around. Frequency offsets then come out with the opposite sign.
 static bool L_mirror;
 static const uint32_t *L_buf; static int L_n;                     // samples: I in the high half, Q in the low half
-static int32_t L_re[64], L_im[64]; static uint32_t L_energy; static int L_pos, L_rot, L_second; static uint32_t L_margin;   // second strongest bin (not a neighbour) and its power against the first, 0 ... 256; tone in 1/16 bin; frequency offset removed, 1/8 bin
+static int32_t L_re[64], L_im[64]; static uint32_t L_energy; static int L_pos, L_rot;   // tone in 1/16 bin; frequency offset removed, 1/8 bin
 
 static void HOT lora_fetch(int32_t t, bool up) {
     int32_t i = t / 13, ph = t % 13; uint32_t e = 0; const int N = L_N;
@@ -59,7 +59,6 @@ static void HOT lora_fft(void) {
         }
 }
 static int L_q;                                                   // share of the energy in the fixed chirp's tone, 0 ... 256
-static int L_want2;                                               // also look for the second strongest bin
 // Strongest bin; *q = its share of the symbol's energy, 0 ... 256.
 static int HOT lora_peak(int32_t t, bool up, int *q) {
     lora_fetch(t, up); lora_fft();
@@ -67,7 +66,6 @@ static int HOT lora_peak(int32_t t, bool up, int *q) {
     for (int k = 0; k < N; k++) { const int32_t x = L_re[k] >> 3, y = L_im[k] >> 3; const uint32_t v = (uint32_t)(x * x + y * y); if (v > m) { m = v; b = k; } }
     const int u = (b + 1) & (N - 1), d = (b - 1) & (N - 1); const int32_t mu = abs(L_re[u] >> 3) + abs(L_im[u] >> 3), md = abs(L_re[d] >> 3) + abs(L_im[d] >> 3), mb = abs(L_re[b] >> 3) + abs(L_im[b] >> 3);
     L_pos = 16 * b + (mu > md ? 16 * mu / (mb + mu + 1) : -(16 * md / (mb + md + 1)));
-    if (L_want2) { uint32_t m2 = 0; int b2 = b; for (int k = 0; k < N; k++) { if (k == b) continue; const int32_t x = L_re[k] >> 3, y = L_im[k] >> 3; const uint32_t v = (uint32_t)(x * x + y * y); if (v > m2) { m2 = v; b2 = k; } } L_second = b2; L_margin = m >> 8 ? m2 / (m >> 8) : 256; }
     m >>= L_SF; while (m > 0xffffff) { m >>= 1; L_energy >>= 1; }
     *q = L_energy ? (m << 8) / L_energy : 0;
     return b;
@@ -77,14 +75,7 @@ static int lora_init(const uint8_t *p) {                          // CRC start v
     for (int i = 6; i >= 0; i--) { for (int b = 0; b < 8; b++) c = c & 1 ? ((c ^ 0x2E57) & 0x3fff) >> 1 | 0x2000 : c >> 1; c ^= (uint32_t)d[i] << 6; c &= 0x3fff; }
     return (int)c;
 }
-static void HOT lora_bits(const uint8_t *g, int nsym, lora_pkt_t *o) {
-    uint16_t pl[8] = {0}, have[8] = {0};
-    for (int j = 0; j < nsym; j++) {
-        const unsigned v = g[j] ^ g[j] >> 1;
-        for (int k = 0; k < L_SF; k++) { const int bit = L_SF * j + k; if (bit >= 128) break; have[bit / 16] |= 1u << bit % 16; pl[bit / 16] |= (v >> k & 1u) << bit % 16; }
-    }
-    const uint16_t want[2] = {(uint16_t)(pl[0] ^ pl[1] ^ pl[2]), (uint16_t)(pl[1] ^ pl[2] ^ pl[3])}; o->par_ok = o->par_n = 0;
-    for (int i = 0; i < 2; i++) { o->par_n += __builtin_popcount(have[4 + i]); o->par_ok += __builtin_popcount((uint16_t)(~(want[i] ^ pl[4 + i]) & have[4 + i])); }
+static void HOT lora_bytes(const uint16_t *pl, lora_pkt_t *o) {        // message bytes from the first four bit planes
     uint8_t w = 255;
     for (int j = 0; j < 8; j++) {
         unsigned b = 0;
@@ -93,30 +84,28 @@ static void HOT lora_bits(const uint8_t *g, int nsym, lora_pkt_t *o) {
     }
     o->init = lora_init(o->p);
 }
+static void HOT lora_bits(const uint8_t *g, int nsym, lora_pkt_t *o) {
+    uint16_t pl[8] = {0}, have[8] = {0};
+    for (int j = 0; j < nsym; j++) {
+        const unsigned v = g[j] ^ g[j] >> 1;
+        for (int k = 0; k < L_SF; k++) { const int bit = L_SF * j + k; if (bit >= 128) break; have[bit / 16] |= 1u << bit % 16; pl[bit / 16] |= (v >> k & 1u) << bit % 16; }
+    }
+    const uint16_t want[2] = {(uint16_t)(pl[0] ^ pl[1] ^ pl[2]), (uint16_t)(pl[1] ^ pl[2] ^ pl[3])}; o->par_ok = o->par_n = 0;
+    for (int i = 0; i < 2; i++) { o->par_n += __builtin_popcount(have[4 + i]); o->par_ok += __builtin_popcount((uint16_t)(~(want[i] ^ pl[4 + i]) & have[4 + i])); }
+    lora_bytes(pl, o);
+}
 static inline int wrap16(int e) { const int m = 16 * L_N; e &= m - 1; return e >= m / 2 ? e - m : e; }
 // Second fixed up-chirp starts near t, frequency offset c16 (1/16 bin) known: it gives this packet's timing error *err in 1/16 chip
 // (+: the packet started earlier than expected), then the data symbols follow.
-// expect >= 0: the CRC start value of a normal packet in this slot; with it a failed packet is repaired: the second-best bins of the four
-// least certain symbols are tried in all 15 combinations. Each try passes by chance once in 16384.
-static unsigned L_repaired, L_repair_tries;
-static bool HOT lora_track(int32_t t, int c16, int expect, lora_pkt_t *o, int *err) {
+static bool lora_track(int32_t t, int c16, lora_pkt_t *o, int *err) {
     const int want = ((c16 + 1) >> 4) + 1; L_rot = ((c16 + 1) & 15) >> 1;       // the fixed chirps carry code 1
-    int q; (void)lora_peak(t, true, &q); L_q = q; if (q < 40) expect = -1;         // probably an empty slot: not worth repairing
+    int q; (void)lora_peak(t, true, &q); L_q = q;
     int e = wrap16(L_pos - 16 * want); *err = e;
     // Some transmitters send single packets late: 17 us (222) every 25 ms seen with an ESP8285 module. The checksum decides, so only the far end is refused.
     const int most = 7 * L_N; if (q < 20 || e > most || e < -most) return false;
     if (e > 5 || e < -5) t -= e * CHIP / 16;                                    // small errors do no harm
-    const int f = want & (L_N - 1); uint8_t g[13], g2[13]; uint32_t mar[13]; const int nd = NDATA; L_want2 = expect >= 0;
-    for (int n = 0; n < nd; n++) { g[n] = (uint8_t)((lora_peak(t + (n + 1) * SYM, true, &q) - f) & (L_N - 1)); g2[n] = (uint8_t)((L_second - f) & (L_N - 1)); mar[n] = L_margin; }
-    L_want2 = 0; lora_bits(g, nd, o);
-    if (expect >= 0 && !((o->p[0] & 3) == 2 ? (o->init ^ expect) < 256 : o->init == expect)) {
-        int w[4]; for (int k = 0; k < 4; k++) { int b = -1; for (int n = 0; n < nd; n++) { bool used = false; for (int j = 0; j < k; j++) used |= w[j] == n; if (!used && (b < 0 || mar[n] > mar[b])) b = n; } w[k] = b; }
-        lora_pkt_t z; L_repair_tries++;
-        for (int m = 1; m < 16; m++) {
-            uint8_t h[13]; memcpy(h, g, sizeof h); for (int k = 0; k < 4; k++) if (m >> k & 1) h[w[k]] = g2[w[k]];
-            lora_bits(h, nd, &z); if (z.init == expect && (z.p[0] & 3) == 0) { *o = z; L_repaired++; break; }
-        }
-    }
+    const int f = want & (L_N - 1), nd = NDATA; uint8_t g[13]; for (int n = 0; n < nd; n++) g[n] = (uint8_t)((lora_peak(t + (n + 1) * SYM, true, &q) - f) & (L_N - 1));
+    lora_bits(g, nd, o);
     return true;
 }
 // Look for the 2.25 down-chirps in a recording. *sfd: start of the first one (may be off by half a symbol), *c16: frequency offset.
@@ -136,17 +125,6 @@ static bool lora_sfd(int32_t *sfd, int *c16) {
     }
     if (s1 < 100) return false;
     *sfd = best; *c16 = c; return true;
-}
-// Precise frequency offset from the two whole down-chirps (first at t) and the two fixed up-chirps after them: a timing error moves them in
-// opposite directions, a frequency error in the same one. In 1/16 bin; false if the chirps are not clear.
-static bool HOT lora_offset(int32_t t, int *c16) {
-    int q, d = 0, u = 0, ref = 0; L_rot = 0;
-    for (int k = 0; k < 4; k++) {
-        (void)lora_peak(k < 2 ? t + k * SYM : t + (4 * k + 1) * SYM / 4, k >= 2, &q); if (q < 50) return false;
-        const int p = wrap16(L_pos - (k >= 2 ? 16 : 0)); if (k == 0) ref = p; else if (abs(p - ref) > 110) return false;
-        if (k < 2) d += p; else u += p;
-    }
-    const int s = d + u; *c16 = (s >= 0 ? s + 2 : s - 2) / 4; return true;
 }
 // Short recording: two neighbouring windows with the same up-chirp tone, so probably a preamble.
 static bool HOT lora_preamble(void) {
@@ -171,4 +149,7 @@ static void HOT c3_box(const uint32_t *w, uint32_t *out, int nout, int step) {
 #undef ADD
         out[k] = C3_PAIR(2 * s - 4096, 2 * (t >> 10) - 4096);
     }
+    // The receiver has a constant offset, often stronger than its noise. It would look like noise to the decoder: take the mean out.
+    int32_t a = 0, b = 0; for (int k = 0; k < nout; k++) { a += (int32_t)out[k] >> 16; b += (int16_t)out[k]; }
+    a /= nout; b /= nout; for (int k = 0; k < nout; k++) out[k] = (uint32_t)(((int32_t)out[k] >> 16) - a) << 16 | ((uint32_t)((int16_t)out[k] - b) & 0xffffu);
 }

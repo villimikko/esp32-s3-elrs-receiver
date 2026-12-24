@@ -248,7 +248,7 @@ static void serve_reply(const char *text) {
     (void)burst_serial_send(text, strlen(text));
 }
 
-void burst_serial_serve(void (*handle)(char *line)) {
+void burst_serial_serve(void (*handle)(char *line), void (*idle)(void)) {
     char line[128];
     int owner = -1;
     int64_t lease_deadline = 0;
@@ -256,6 +256,7 @@ void burst_serial_serve(void (*handle)(char *line)) {
         if (esp_timer_get_time() >= lease_deadline) owner = -1;
         int status = burst_serial_poll_line(line, sizeof(line));
         if (!status) {
+            idle();
             vTaskDelay(1);
             continue;
         }
