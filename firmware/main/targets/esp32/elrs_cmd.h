@@ -758,9 +758,13 @@ static void dual_worker(void *arg) {
                 float pwr[16], noise;
                 elrs_lora_band_power(iq, j.ncap, dual_offs, dual_nch, pwr, &noise);
                 clean_aq[0]++; if (dual.phase) clean_aq[1]++;
-                for (int c = 0; c < dual_nch && !got && !sfd_only_hit; c++) {
-                    if (pwr[c] < 4 * noise) continue;
-                    if ((c > 0 && pwr[c - 1] > pwr[c]) || (c + 1 < dual_nch && pwr[c + 1] > pwr[c])) continue;
+                // Strongest first: a strong packet leaks into other channels, can be decoded there too, and would then give a wrong place in the hop list
+                bool peak[16];
+                for (int c = 0; c < dual_nch; c++) peak[c] = pwr[c] >= 4 * noise && (c == 0 || pwr[c - 1] <= pwr[c]) && (c + 1 == dual_nch || pwr[c + 1] <= pwr[c]);
+                for (int q = 0; q < dual_nch && !got && !sfd_only_hit; q++) {
+                    int c = -1; for (int i = 0; i < dual_nch; i++) if (peak[i] && (c < 0 || pwr[i] > pwr[c])) c = i;
+                    if (c < 0) break;
+                    peak[c] = false;
                     if (dual.phase) {
                         int nd = elrs_lora_decode_timed(iq, j.ncap, dual_offs[c], &cfg, R250_TFIX, rp->wide, d, NULL);
                         got = nd == 1 && d[0].have_payload;

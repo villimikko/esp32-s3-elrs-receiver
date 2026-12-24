@@ -938,6 +938,8 @@ int elrs_lora_decode_channel(const int8_t *iq, int n, float off, const elrs_lora
             if (cfg->search_hi > 0 && (g * step < cfg->search_lo || g * step > cfg->search_hi)) continue;
             // grid step N/4: SFD downchirps at g, g+4; fixed upchirps at g+9, g+13
             float s = grid_pd[g] + grid_pd[g + 4] + grid_pu[g + 9] + grid_pu[g + 13];
+            // Timing only: the two chirps downwards must be there as well, or the preamble passes for an SFD
+            if (cfg->sfd_only && 4 * (grid_pd[g] + grid_pd[g + 4]) < s) continue;
             if (s > best) { best = s; bg = g; }
         }
         if (bg < 0 || best < 4 * 6.0f) break;
@@ -961,7 +963,10 @@ int elrs_lora_decode_channel(const int8_t *iq, int n, float off, const elrs_lora
         int k1 = sym_fft(ch_buf, ny, tfix, sf, ref_dn, &r1);
         int k2 = sym_fft(ch_buf, ny, tfix + N, sf, ref_dn, &r2);
         int kfix = (r2 > r1) ? k2 : k1;
-        (void)k1; (void)k2;
+        if (cfg->sfd_only) {         // and both of a pair must have the same tone
+            float r; const int d1 = sym_fft(ch_buf, ny, bt, sf, ref_up, &r), d2 = sym_fft(ch_buf, ny, bt + N, sf, ref_up, &r), a = (d1 - d2) & (M - 1), b = (k1 - k2) & (M - 1);
+            if ((a > 1 && a < M - 1) || (b > 1 && b < M - 1)) break;
+        }
         int words[40], nw = 0;
         int tdata = bt + (17 * N) / 4;
         int max_words = (cfg->cr * 2 * cfg->nbytes + sf - 1) / sf;

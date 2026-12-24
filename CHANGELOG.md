@@ -3,6 +3,12 @@
 Versions are `v0.x.0`: experimental, anything may still change. Each one is a [release](https://github.com/villimikko/esp32-s3-elrs-receiver/releases) with
 its source. The chips have separate folders; a version says which of them it changes. Numbers were measured indoors on one board unless stated otherwise.
 
+## Not released yet
+
+- **ESP32-S3: finds the transmitter faster.** From nothing in 0.47 s on average and at most 1.1 s at 250 Hz (before: 1.29 and 3.4 s), in 0.26 s and at most 0.35 s at 500 Hz
+  (20 and 14 tries, strong signal). The search took the start of a packet for its middle in most cases, the same fault as in the classic ESP32 before v0.3.0; false starts
+  per lock went from 6.4 to none. 50, 100, 150 and 333 Hz and the FLRC modes search in another way and are unchanged.
+
 ## v0.3.0 (24 December 2026): cooler ESP32-S3, much better classic ESP32 and ESP32-C3
 
 **Tested on the bench only.** Everything below was measured indoors on one board of each kind, mostly in short runs. It looks good there, but these have **not** been tried:
