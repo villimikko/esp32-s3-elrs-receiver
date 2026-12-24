@@ -2,10 +2,10 @@
 
 **▶ Watch the video: ["We" Made an ESP32 Talk Back to ExpressLRS](https://youtu.be/-Q_I4WU8P2A)** (14 min)
 
-Bare ESP32-S3, classic ESP32, ESP32-C3 and even ESP8266 chips working as **ExpressLRS 2.4 GHz receivers, with no LoRa chip**. They decode stock ELRS 4.0
+Bare ESP32-S3, classic ESP32 and ESP32-C3 chips (and, as a demonstration, the ESP8266) working as **ExpressLRS 2.4 GHz receivers, with no LoRa chip**. They decode stock ELRS 4.0
 control packets from raw samples of the chip's own Wi-Fi radio, follow the frequency hopping, and can **send
 telemetry replies back** that a stock ELRS radio accepts. The ESP32-S3 does this in [ten 2.4 GHz modes](#all-modes-on-the-esp32-s3), from 50 Hz
-to F1000, LoRa and FLRC; the other chips at 250 Hz, some also at 500 Hz.
+to F1000, LoRa and FLRC; the classic ESP32 and the ESP32-C3 at 250 and 500 Hz.
 
 > **Warning: an experiment that can damage your board.**
 > - It drives the radio through **undocumented registers and test functions**, outside anything the chip maker describes or supports.
@@ -30,13 +30,25 @@ Experimental bench firmware, not a flight or vehicle receiver. If you need a rec
 Not affiliated with ExpressLRS or Semtech. LoRa® is a registered trademark of Semtech Corporation, and parts of LoRa are covered by its patents. This project can't grant rights to them. This is a hobby experiment, not a product. If you hold rights and see a problem, please open an issue and it will be looked at first. Read
 [Safety and law](#safety-and-law) first.
 
-**Newest version: v0.2.0** (ESP32-S3). [What changed](CHANGELOG.md) · [All versions](https://github.com/villimikko/esp32-s3-elrs-receiver/releases). The video shows v0.1.0.
+**Newest version: v0.3.0** (all chips, tested on the bench only). [What changed](CHANGELOG.md) · [All versions](https://github.com/villimikko/esp32-s3-elrs-receiver/releases). The video shows v0.1.0.
 
 ## Results
 
+### Version 0.3.0
+
+24 December 2026, indoors, one board of each kind, short runs except where stated. The transmitter module sends 246 packets/s at 250 Hz and 496 at 500 Hz.
+
+| Packets/s while replying | 250 Hz | 500 Hz | Data replies confirmed |
+|---|---:|---:|---|
+| ESP32-S3 | 245.5 (10 hours, no restart) | 485 | not counted |
+| Classic ESP32 | 243 | 488 | 57 of 57, 34 of 35 |
+| ESP32-C3, another room | 245 | 467 | 39 of 42, 31 of 32 |
+
+Not tried with this version: range, a really weak transmitter, real servos or a flight controller. The list is in the [changes](CHANGELOG.md).
+
 ### Version 0.2.0 on the ESP32-S3
 
-23 December 2026, one board, indoors, short runs (15 seconds to a minute), a stock ELRS 4.0 transmitter module. Every other table on this page was measured with v0.1.0 or earlier.
+23 December 2026, one board, indoors, short runs (15 seconds to a minute), a stock ELRS 4.0 transmitter module. Except for these two versions, every table on this page was measured with v0.1.0 or earlier.
 
 | | 250 Hz | 500 Hz |
 |---|---:|---:|
@@ -131,7 +143,7 @@ The lowest half second was 214 packets/s and the longest time without a confirma
   It finds the rate (250 or 500 Hz) by itself, follows the telemetry ratio and confirms uplink data, so the radio's ELRS Lua
   script works normally. Model Match (`MODEL n`) is written but not tested on the classic.
   The classic sends demo telemetry: a moving battery voltage and a flight mode text.
-- **ESP8266EX** ([firmware-esp8266](firmware-esp8266)), one core at 160 MHz without floating point: **a two-way link at 250 Hz**. While
+- **ESP8266EX** ([firmware-esp8266](firmware-esp8266)), **a demonstration that gets no more work or tests**; one core at 160 MHz without floating point: **a two-way link at 250 Hz**. While
   replying for one minute it received 234 packets/s, sent 890 of 891 planned replies, and the Boxer confirmed 324 of 344 data replies. Listening for one minute it decoded 13958 of
   about 13959 packets from the same Boxer (250 Hz), with no bad CRC. A measuring unit in its radio adds up samples in hardware, which
   leaves 1.25 MS/s to process; an integer decoder needs 1.9 of the 4 ms per packet. It reads only the 64 data bits, not the error
@@ -145,7 +157,8 @@ The lowest half second was 214 packets/s and the longest time without a confirma
   decoder as the ESP8266 (data symbols only), and repairs some packets by trying the second-best value of the least certain symbols.
   The packet before a reply is recorded into a second memory bank and decoded after the reply. Reusing each channel's PLL capacitor code cut a
   hop from 0.6 to 0.07 ms. After locking it measures the
-  transmitter's frequency offset again from the down- and up-chirps; a rough first value cost up to 10 % of the packets. Interrupts are off while it runs, so it works for a set time only: a demonstration.
+  transmitter's frequency offset again from the down- and up-chirps; a rough first value cost up to 10 % of the packets. (All of this was v0.1.0. Since v0.3.0
+  it has a new decoder with error correction and works as a receiver without a time limit, see [below](#build-and-use).)
 
 ## How it works
 
@@ -192,7 +205,7 @@ idf.py -C firmware -p /dev/ttyACM0 flash
 
 - `tests/run.sh` checks the decoders on a PC with generated signals (needs only gcc).
 
-> v0.2.0 and older: about half of all binding phrases do not work on the classic ESP32, ESP32-C3 and ESP8266. Fixed after that; checked with generated signals and
+> v0.2.0 and older: about half of all binding phrases do not work on the classic ESP32, ESP32-C3 and ESP8266. Fixed in v0.3.0; checked with generated signals and
 > builds, not yet with a real transmitter on such a phrase.
 
 **Classic ESP32** (original dual-core chip, 4 MB flash, USB serial at 2 Mbaud):
@@ -221,10 +234,12 @@ idf.py -C firmware-c3 -p /dev/ttyACM0 flash
 `RUN?` shows the link and `TXSERCH?` the channels while it runs; any other command stops it, and it goes on 10 seconds after the last one (`STOP`: not until `RUN`
 or the next power-on). `TXSER 0` puts CRSF (420000 baud), `TXSER 2` SBUS on GPIO4, `TXSER -1` nothing (the default). Nothing comes out before the transmitter's
 first SYNC packet, which can take 5 seconds, nor when packets stop. The output was tested only with the chip listening to itself, not with a flight controller.
-`LINK 60 250` or `LINK 60 500` listens for 60 seconds at one rate and then prints the packet counts, for comparisons. `TXON` before `LINK` turns telemetry replies on (off at boot); 500 Hz replies were tested on the air once,
-for 15 seconds. A hardware watchdog restarts the chip if a reply hangs.
+`LINK 60 250` or `LINK 60 500` listens for 60 seconds at one rate and then prints the packet counts, for comparisons. `TXON` before `LINK` turns telemetry replies on (off at boot); 500 Hz replies were tested on the air twice,
+for 15 seconds each. A hardware watchdog restarts the chip if a reply hangs.
 
-**ESP8266** (4 MB flash, USB serial at 921600 baud). Needs the Arduino ESP8266 core 3.1.2; arduino-cli example:
+`SCAN 100` shows how busy the 2.4 GHz band is; `python3 tools/scan.py` draws it live.
+
+**ESP8266** (demonstration only, no longer developed; 4 MB flash, USB serial at 921600 baud). Needs the Arduino ESP8266 core 3.1.2; arduino-cli example:
 
 ```
 arduino-cli compile -b esp8266:esp8266:generic:xtal=160,eesz=4M,ip=lm2f firmware-esp8266

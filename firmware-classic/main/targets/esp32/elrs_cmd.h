@@ -482,6 +482,8 @@ static float dual_offs[16]; static int dual_nch;
 static inline bool elrs_uart_pending(void) { size_t n = 0; uart_get_buffered_data_len(UART_NUM_0, &n); return n > 0; }
 #define ELRS_SERIAL_PENDING() elrs_uart_pending()
 #endif
+static int tuned_ch = -1, tuned_shift;      // the channel the receiver is on, -1: not known
+static volatile int retune_ch = -1;         // 500 Hz: core 1 retunes to this channel while core 0 filters the last packet before a hop
 static uint64_t prof[5]; static unsigned profn[2];
 #include "fir_ddc.h"
 #include "combo.h"
@@ -502,6 +504,7 @@ static void dual_worker(void *arg) {
     elrs_job_t j;
     for (;;) {
         if (xQueueReceive(dual_jobs, &j, portMAX_DELAY) != pdTRUE) continue;
+        if (j.buf == -2) { const int c = retune_ch, f = tune_shift; ELRS_TUNE_CH(c); tuned_ch = c; tuned_shift = f; retune_ch = -1; continue; }
         if (j.buf < 0) break;
         int64_t tb = esp_timer_get_time();
         if (dual.r250) { cfg.sf = rp->sf; cfg.cr = rp->cr; }
@@ -909,6 +912,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
     if (elrs_cap_pps) ELRS_REPLY("NOTE rate cap %u pps\n", elrs_cap_pps);
     for (unsigned k = 0; k < count; k++) {
         int b = 0;
+        while (retune_ch >= 0) {}
         int64_t tw0 = esp_timer_get_time(); bool held = false;
         if (claimed) { claimed = false; hold.busy = false; }        // that recording did not happen
         if (combo.active) {
@@ -959,7 +963,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                 if (n <= last_slot && last_slot - n < 8) n = last_slot + 1;
                 int idx = ((ir + (n >> 2) - (nr >> 2)) % 240 + 240) % 240;
                 unsigned tune = fhss_seq[idx];
-                ELRS_TUNE_CH(tune); elrs_tuned_mhz = 1;
+                ELRS_TUNE_CH(tune); elrs_tuned_mhz = 1; tuned_ch = -1;
                 int64_t t_pred = tr + ((int64_t)(n - nr) * (int64_t)P);          /* predicted SFD start */
                 int64_t t_go = t_pred - ELRS_RING_LEAD_US;
                 if (t_go - esp_timer_get_time() > 50000) { xQueueSend(dual_free, &b, 0); vTaskDelay(1); continue; }
@@ -991,11 +995,17 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                 t_ref = hold.t_ref + hold_drift((int32_t)((tw0 - hold.t_last) / rp->us)) + shift;
             }
         }
-        if (combo.active && locked && !held && combo_slot(t_ref, n_ref, idx_ref)) { lost_why = LOST_REPLY; continue; }
+        if (combo.active && locked && !held && combo_slot(t_ref, n_ref, idx_ref)) { lost_why = LOST_REPLY; tuned_ch = -1; continue; }
         int64_t t_plan = 0;
         if (phase) {
             int64_t now = esp_timer_get_time();
-            int32_t n = n_ref + (int32_t)((now + ELRS_PLAN_MARGIN_US - (locked && was_two ? 150 : 0) - t_ref) / (int64_t)P) + 1;      // the recording starts 217 us after that
+            // The recording starts 217 us (at 500 Hz 108 us) after the slot's SFD. Retuning takes about 0.3 ms, more than 500 Hz has to spare for every packet, and the
+            // channel changes only with every fourth: with the same channel again the next slot can still be reached much later.
+            int32_t n = n_ref + (int32_t)((now + ELRS_PLAN_MARGIN_US - (locked && was_two ? 150 : 0) - t_ref) / (int64_t)P) + 1;
+            if (locked && dual.hop && rp->hz == 500) {
+                const int32_t m = n_ref + (int32_t)((now + ELRS_PLAN_MARGIN_US - 190 - t_ref) / (int64_t)P) + 1;
+                if (m < n && fhss_seq[((idx_ref + (m >> 2) - (n_ref >> 2)) % 240 + 240) % 240] == tuned_ch) n = m;
+            }
             /* the worker may rebase n_ref (re-acquisition): only keep slots monotonic within a few slots */
             int32_t *const prev = held ? &hold_slot : &last_slot;
             if (n <= *prev && *prev - n < 8) n = *prev + 1;
@@ -1008,8 +1018,9 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
 #ifdef ELRS_TUNE_FAST
                 /* every slot: LO 2.4 MHz below the channel, so DC and LO leakage stay out of it */
                 int idx = ((idx_ref + (n >> 2) - (n_ref >> 2)) % 240 + 240) % 240;
-                unsigned tune = fhss_seq[idx];
-                ELRS_TUNE_CH(tune); elrs_tuned_mhz = 1;
+                const unsigned tune = fhss_seq[idx];
+                if ((int)tune != tuned_ch || rp->hz != 500 || tuned_shift != tune_shift) { ELRS_TUNE_CH(tune); tuned_ch = (int)tune; tuned_shift = tune_shift; }
+                elrs_tuned_mhz = 1;
                 off = 4.0e6f;
 #endif
                 j.ncap = NLOCK;
@@ -1021,14 +1032,14 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
                 j.ncap = NLOCK;
             }
 #ifdef ELRS_TUNE_FAST
-            if (!locked && elrs_tuned_mhz != frequency_mhz) { ELRS_TUNE_FAST(frequency_mhz); elrs_tuned_mhz = frequency_mhz; }
+            if (!locked && elrs_tuned_mhz != frequency_mhz) { ELRS_TUNE_FAST(frequency_mhz); tuned_ch = -1; elrs_tuned_mhz = frequency_mhz; }
 #endif
             if (locked && cap_us) {   /* rate cap: next capture no earlier than cap_us after the last one */
                 while (t_ref + ((int64_t)(n - n_ref) * (int64_t)P) < last_cap_t + cap_us) n++;
 #ifdef ELRS_TUNE_FAST
                 if (dual.hop) {
                     int idx = ((idx_ref + (n >> 2) - (n_ref >> 2)) % 240 + 240) % 240;
-                    unsigned tune = fhss_seq[idx]; ELRS_TUNE_CH(tune); elrs_tuned_mhz = 1;
+                    unsigned tune = fhss_seq[idx]; ELRS_TUNE_CH(tune); tuned_ch = -1; elrs_tuned_mhz = 1;
                 }
 #endif
             }
@@ -1043,7 +1054,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
             elrs_wait_until(t_start); j.late = (int)(esp_timer_get_time() - t_start); if (locked && j.late > lost.begin) lost.begin = j.late;
         }
 #ifdef ELRS_TUNE_FAST
-        if (!phase && elrs_tuned_mhz != frequency_mhz) { ELRS_TUNE_FAST(frequency_mhz); elrs_tuned_mhz = frequency_mhz; }
+        if (!phase && elrs_tuned_mhz != frequency_mhz) { ELRS_TUNE_FAST(frequency_mhz); tuned_ch = -1; elrs_tuned_mhz = frequency_mhz; }
 #endif
         unsigned el;
         int64_t t0 = esp_timer_get_time();
@@ -1052,17 +1063,21 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
         if (!ELRS_ACQ(j.ncap, &el)) continue;
         prof[0] += esp_timer_get_time() - t0;
         j.hidden = hide_over((uint32_t *)ELRS_SAMPLES, j.ncap, t0);
-        if (combo.active && !two) { j.latency = combo_adc_time - t0; j.rssi = (int16_t)phy_get_rssi(); j.snr_q4 = j.rssi * 4 - (int16_t)phy_get_noise_floor(); if (j.snr_q4 > 127) j.snr_q4 = 127; }   // the report has 8 bits
+        if (combo.active && !two) j.latency = combo_adc_time - t0;
+        if (combo.active && !(split_mode && j.locked)) { j.rssi = (int16_t)phy_get_rssi(); j.snr_q4 = j.rssi * 4 - (int16_t)phy_get_noise_floor(); if (j.snr_q4 > 127) j.snr_q4 = 127; }   // the report has 8 bits. Slow, and at 500 Hz there is no time to spare: with a link both come from the recording (rest_measure)
 #if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
         if (split_mode) {
             if (j.locked) {
-                if (combo.active && !held && reply_late && rp->hz == 250) { reply_now = true; combo_slot(t_ref, n_ref, idx_ref); reply_now = false; }
+                if (combo.active && !held && reply_late && rp->hz == 250) { reply_now = true; combo_slot(t_ref, n_ref, idx_ref); reply_now = false; tuned_ch = -1; }
                 const bool rest = rp->hz == 250 && (!ctx.on || reply_late);           // until the next recording. Not at 500 Hz: too little time, and a reply may come first
                 if (rest && !two) rx_rest();
                 const int64_t pa = esp_timer_get_time(); xQueueReceive(dual_free, &b, portMAX_DELAY);
                 const int64_t pb = esp_timer_get_time(); prof[1] += pb - pa; profn[0]++;
                 if (pb - pa > 300) lost_why = LOST_WAIT;
                 j.buf = b; j.split = true; j.t0 = t0; claimed = false;
+                if (rp->hz == 500 && dual.hop && !j.held && (j.n_slot & 3) == 3 && retune_ch < 0 && !(ctx.on && combo.rx.denom && !((j.n_slot + 1) & (combo.rx.denom - 1)))) {
+                    elrs_job_t r = {.buf = -2}; retune_ch = fhss_seq[((idx_ref + ((j.n_slot + 1) >> 2) - (n_ref >> 2)) % 240 + 240) % 240]; xQueueSend(dual_jobs, &r, portMAX_DELAY);
+                }
                 /* stage 1 straight from the raw dump words (no pack pass); core 1 finishes the filter */
                 fir_prepare((uint32_t *)ELRS_SAMPLES, j.ncap);
                 j.ny = fir_run((const uint32_t *)ELRS_SAMPLES, j.ncap, chbuf[b], 1700);
@@ -1119,7 +1134,7 @@ static void elrs_dual_run(unsigned count, unsigned uid, unsigned rate, bool auto
     if (chbuf_heap) { heap_caps_free(chbuf[0]); heap_caps_free(chbuf[1]); chbuf[0] = chbuf[1] = NULL; chbuf_heap = false; }
     if (chwork_heap) { heap_caps_free(chwork); chwork = NULL; chwork_heap = false; }
 #ifdef ELRS_TUNE_FAST
-    if (elrs_tuned_mhz != frequency_mhz) { ELRS_TUNE_FAST(frequency_mhz); elrs_tuned_mhz = frequency_mhz; }
+    if (elrs_tuned_mhz != frequency_mhz) { ELRS_TUNE_FAST(frequency_mhz); tuned_ch = -1; elrs_tuned_mhz = frequency_mhz; }
 #endif
 #if CONFIG_FREERTOS_NUMBER_OF_CORES < 2
     vTaskPrioritySet(NULL, main_prio);

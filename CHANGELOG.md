@@ -3,7 +3,31 @@
 Versions are `v0.x.0`: experimental, anything may still change. Each one is a [release](https://github.com/villimikko/esp32-s3-elrs-receiver/releases) with
 its source. The chips have separate folders; a version says which of them it changes. Numbers were measured indoors on one board unless stated otherwise.
 
-## Not released yet
+## v0.3.0 (24 December 2026): cooler ESP32-S3, much better classic ESP32 and ESP32-C3
+
+**Tested on the bench only.** Everything below was measured indoors on one board of each kind, mostly in short runs. It looks good there, but these have **not** been tried:
+
+- a real servo, motor or flight controller on any chip
+- range outdoors with this version (the 201 m walk was v0.1.0 on the ESP32-S3)
+- the new weak-signal decoders of the classic ESP32 and the ESP32-C3 with a really weak transmitter (made-up signals and added noise only)
+- a real transmitter with the other kind of binding phrase on the classic ESP32 and the ESP32-C3 (made-up signals only)
+- hours of running on the classic ESP32 and the ESP32-C3
+
+If something got worse for you: [v0.2.0](https://github.com/villimikko/esp32-s3-elrs-receiver/releases/tag/v0.2.0) is still there, and please open an issue. As before: an
+experiment, not for flying.
+
+**ESP8266: no more work on it.** It was nice to see that it runs at all. The code stays here as a demonstration, but it gets no more development or tests. This version contains
+two changes for it (all binding phrases, late packets) that were never tried on the board.
+
+**Measured with this version**, 24 December 2026, an ESP8285 transmitter module that sends 246 and 496 packets/s
+
+| | 250 Hz, listening | 250 Hz, replying | 500 Hz, listening | 500 Hz, replying | Data replies confirmed |
+|---|---:|---:|---:|---:|---|
+| ESP32-S3 | - | 245.5/s for 10 hours | - | 485/s | not counted |
+| Classic ESP32 | 246/s | 243/s | 488-492/s | 488/s | 57 of 57, 34 of 35 |
+| ESP32-C3, another room | 246/s | 245/s | 495/s | 467/s | 39 of 42, 31 of 32 |
+
+The ESP32-S3's 10 hours were without a restart; no minute was below 244.9 packets/s.
 
 **Fixed**
 - **All binding phrases on the classic ESP32, ESP32-C3 and ESP8266 too**, for receiving and for replies. Each chip's own decoder receives both kinds equally well on
@@ -18,29 +42,24 @@ its source. The chips have separate folders; a version says which of them it cha
   heard was one of the late ones. Fixed; measuring the offset no longer costs packets either.
 - **The ESP32-C3 works as a receiver** and no longer only for a set time: starts at power-on, finds 250 or 500 Hz, follows a change of rate, comes back after a
   loss, gives channels with a failsafe and CRSF or SBUS on GPIO4 (off by default), restarts if it hangs. First packet of the link after 0.06 to 1.7 s, mostly
-  0.2 s (before: 0.5 to 7 s). 500 Hz and the change of rate only on a PC so far.
+  0.2 s (before: 0.5 to 7 s). The change of rate was tested on a PC only. The old test command `LINK` can still need up to 15 s to find the transmitter.
 - **ESP32-C3: finding a strong transmitter.** Sampling at 16 MS/s, the chip also hears a strong transmitter 16 channels away, with nothing odd about the
   packet, and then looked for the next ones in the wrong places. On the bench a third to a half of all searches began with such a ghost. Those channels are
   tried too now.
 - **ESP32-C3: a scanner for the 2.4 GHz band** (`SCAN`, and `tools/scan.py` for a live picture on a computer).
-- The ESP8266 version stays as a demonstration and is not developed further.
-
-**Measured with this version** (one short run each, indoors, 23 December 2026)
-
-| | 250 Hz, replying | 500 Hz, replying | Data replies confirmed |
-|---|---:|---:|---|
-| Classic ESP32 | 246/s | 463/s | 56 of 57, 33 of 33 |
-| ESP32-C3, another room | 244/s | 489/s | 39 of 42, 30 of 32 |
-
-500 Hz replies from the ESP32-C3 were on the air for the first time.
 
 **Classic ESP32: steadier link**
 - After a loss of 2.5 to 9 seconds the link is back in 0.05 to 0.4 s (before: 1 to 15 s). Tested by replacing recordings with noise on the board, 250 Hz only.
 - Found again without any memory of the old link in 0.5 to 1.2 s (before: 1 to 15 s). The search mistook the start of a packet for its middle most of the time.
 - 246 instead of 242 packets/s with a strong signal: the slots in which the transmitter listens are skipped. When packets are lost, the one after is no longer
   lost with them: with 30 % of the recordings replaced by noise, 181 instead of 140 packets/s.
-- Noise can no longer become stick commands after a lost link, nor in the slots in which the transmitter listens.
+- Noise hardly ever passes for a stick command any more, neither after a lost link nor in the slots in which the transmitter listens: right after a loss 5 of 30000
+  made-up noise recordings passed the checksum, and the outputs have a second check of their own.
 - The search starts at the last good rate.
+
+**Classic ESP32: 500 Hz**
+- 488 to 492 of 496 packets/s instead of 463, also while replying: it retunes only when the channel changes, and core 1 does that while core 0 is still busy with the last
+  packet.
 
 **Classic ESP32: weaker signals and Wi-Fi bursts**
 
@@ -54,7 +73,7 @@ its source. The chips have separate folders; a version says which of them it cha
 - How: the packet's time comes from its fixed chirp, both parts of a chirp are added in phase, short bursts are cleared, and errors are corrected. While packets are
   being lost at 250 Hz a packet is recorded in two parts, which adds most of its error correction; such a packet is known about 2 ms later.
 - The receiver retunes to the transmitter's crystal. The module used here was about 140 kHz off.
-- `TXWEAK 4` brings the old decoder back, `TXTWO 0` the single recording. 500 Hz was tested on a PC only.
+- `TXWEAK 4` brings the old decoder back, `TXTWO 0` the single recording.
 
 **Cooler (ESP32-S3)**
 - At 250 Hz the sensor inside the chip settled at 49 °C instead of 56 °C (same board, same place, 8 minutes per setting, same number of packets). The receiver is
