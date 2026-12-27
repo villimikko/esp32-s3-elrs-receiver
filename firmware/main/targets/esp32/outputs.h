@@ -12,6 +12,7 @@ typedef struct { uint8_t gpio, ch; uint16_t fs_us; uint8_t reverse, arm; } out_c
 static out_cfg_t out_cfg[OUT_MAX]; static uint16_t out_fs_ms=500, out_now[OUT_MAX];
 // Pulse lengths of all channels, the same in CRSF units, the radio's power code.
 static volatile uint16_t out_us[CHANNELS]; static uint16_t chan[CHANNELS]; static volatile uint8_t chan_power; static volatile bool chan_armed;
+static trust_t out_trust;
 static uint8_t team_ch=5, team_pos; static volatile bool team_on=true;       // team race: channel number from 0, wanted position (0: off)
  static volatile bool out_was_off; static volatile uint32_t out_ms; static volatile bool out_seen;       // values and time of the last packet
 static unsigned out_failsafes; static bool out_lost=true; static esp_timer_handle_t out_timer;
@@ -21,10 +22,13 @@ static inline uint32_t out_clock(void) { return (uint32_t)(esp_timer_get_time()/
 static bool out_values(const uint8_t p[8], int32_t slot, bool hybrid, bool full) {
     static uint16_t in[CHANNELS]; static bool any; static int last;
     if (!any) { any=true; for (int k=0; k<CHANNELS; k++) in[k]=k==4 || k==13 ? 191 : 992; }       // switches that have not arrived yet: middle
-    const int power=full ? channels_full(full_packet,hybrid,in) : channels_unpack(p,(uint8_t)slot,hybrid,in); if (power>=0) chan_power=(uint8_t)power;
+    const bool armed=((full ? full_packet[0] : p[6]) & 128)!=0; uint16_t got[CHANNELS]; memcpy(got,in,sizeof got);
+    const int power=full ? channels_full(full_packet,hybrid,got) : channels_unpack(p,(uint8_t)slot,hybrid,got);
+    if (!trust_values(&out_trust,got,armed,full ? 256 : 205,esp_timer_get_time())) return false;       // waits for the next packet to say the same
+    memcpy(in,got,sizeof in); if (power>=0) chan_power=(uint8_t)power;
     const int pos=team_position(in[team_ch]); if (!team_pos) team_on=true; else if (pos==last) team_on=pos==team_pos;       // twice the same position
     last=pos; if (!team_on) return false;
-    const bool armed=((full ? full_packet[0] : p[6]) & 128)!=0; memcpy(chan,in,sizeof chan);
+    memcpy(chan,in,sizeof chan);
     for (int k=0; k<CHANNELS; k++) out_us[k]=(uint16_t)crsf_us(chan[k]);
     chan_armed=armed; if (!armed) out_was_off=true;          // armed counts only after the switch has been off once: nothing starts moving at power-on
     out_ms=out_clock(); __asm__ volatile("memw" ::: "memory"); out_seen=true; return true;
@@ -92,7 +96,7 @@ static bool out_apply(int k, out_cfg_t c) {
 static bool out_command(const char *l) {
     int n,g=0,c=0,f=0,r=0,m=1;
     if (!strcmp(l,"TXOUT?")) {
-        char s[420]; int p=snprintf(s,sizeof s,"TXS out failsafe=%dms lost=%d failsafes=%u armed=%d",out_fs_ms,(int)out_lost,out_failsafes,(int)(out_was_off && chan_armed));
+        char s[420]; int p=snprintf(s,sizeof s,"TXS out failsafe=%dms lost=%d failsafes=%u armed=%d held=%u",out_fs_ms,(int)out_lost,out_failsafes,(int)(out_was_off && chan_armed),out_trust.held);
         for (int k=0; k<OUT_MAX; k++) if (out_cfg[k].ch) p+=snprintf(s+p,sizeof s-(size_t)p," | %d: gpio=%d ch=%d fs=%d rev=%d arm=%d now=%dus",k+1,out_cfg[k].gpio,out_cfg[k].ch,out_cfg[k].fs_us,out_cfg[k].reverse,out_cfg[k].arm,out_now[k]);
         ELRS_REPLY("%s\n",s); return true;
     }

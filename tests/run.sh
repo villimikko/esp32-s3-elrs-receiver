@@ -17,4 +17,7 @@ mkdir "$out/driver"; : > "$out/driver/ledc.h"; : > "$out/driver/gpio.h"         
 gcc -O2 -Wall -Wno-unused-function -DCHIP_S3 -I../firmware/main/elrs -I../firmware/main/targets/esp32 ports_test.c -o "$out/s3" -lm &&
 gcc -O2 -Wall -Wno-unused-function -I"$out" -I../firmware-classic/main/elrs -I../firmware-classic/main/targets/esp32 ports_test.c ../firmware-classic/main/elrs/elrs_lora.c -o "$out/classic" -lm &&
 "$out/s3" frames > "$out/a" && "$out/classic" frames > "$out/b" && cmp "$out/a" "$out/b" && echo "ok      classic ESP32, CRSF and SBUS frames equal the ESP32-S3's ($(wc -l < "$out/a") lines)" && "$out/classic" || status=1
+# outputs of the ESP32-S3: a single wrong packet must not arm. The memory barrier is left out on the PC
+sed 's/__asm__ volatile("memw" ::: "memory");//' ../firmware/main/targets/esp32/outputs.h > "$out/outputs.h"; mkdir "$out/s3inc"; mv "$out/outputs.h" "$out/s3inc/"; cp ../firmware/main/targets/esp32/channels.h "$out/s3inc/"; : > "$out/esp_rom_gpio.h"
+gcc -O2 -Wall -Wno-unused-function -I"$out/s3inc" -I"$out" s3_outputs_test.c -o "$out/s3out" && "$out/s3out" || status=1
 rm -r "$out"; exit $status
