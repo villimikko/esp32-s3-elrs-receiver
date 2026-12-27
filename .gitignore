@@ -4,3 +4,5 @@ __pycache__/
 sdkconfig
 sdkconfig.old
 *.txt.out
+managed_components/
+dependencies.lock

@@ -7,6 +7,7 @@
 #include "elrs_wave.h"
 #include "crsf_frame.h"
 #include "serial_frames.h"
+#include "joystick_report.h"
 #include "receiver_menu.h"
 #include "hott.h"
 static void data_next(void) { data_demo(); }
@@ -206,9 +207,17 @@ static int print_frames(void) {
     f[0] = (uint8_t)seen; print_frame("hottn", f, 1);
     print_frame("mavradio", f, mavlink_radio(&seq, 255, &l, 80, f)); return 0;
 }
+static void test_joystick(void) {
+    uint16_t ch[CHANNELS]; for (int k = 0; k < CHANNELS; k++) ch[k] = 992;
+    ch[0] = 172; ch[1] = 1811; ch[2] = 1811; ch[3] = 0; ch[4] = 1792; ch[7] = 2047; ch[8] = 1792; ch[9] = 191; ch[13] = 1792; ch[15] = 1811;
+    joy_report_t r = joy_report(ch, false);
+    check(sizeof r == 17 && r.axis[0] == 0 && r.axis[1] == JOY_MAX && r.axis[2] == JOY_MAX && r.axis[3] == 0 && r.axis[5] == 1024 && r.axis[7] == JOY_MAX && r.buttons == 0xA1, "USB joystick: axes, limits, buttons");
+    r = joy_report(ch, true);
+    check(r.axis[0] == 1024 && r.axis[1] == 1024 && r.axis[2] == 0 && r.axis[3] == 1024 && r.axis[4] == 0 && r.axis[7] == JOY_MAX && r.buttons == 0x81, "USB joystick: link lost");
+}
 int main(int argc, char **argv) {
     (void)argv; if (argc > 1) return print_frames();
     srand(3); wave_turn(table, 32, 0, 0, 0, 0, false);
-    test_telemetry(); test_checksum(); test_channels(); test_serial(); test_full(); test_lora(true); test_lora(false); test_flrc();
+    test_telemetry(); test_checksum(); test_channels(); test_serial(); test_full(); test_lora(true); test_lora(false); test_flrc(); test_joystick();
     printf(failed ? "%d FAILED\n" : "all passed\n", failed); return failed != 0;
 }

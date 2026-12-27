@@ -18,6 +18,9 @@
 #if CONFIG_IDF_TARGET_ESP32S2
 #include "esp_private/usb_console.h"
 #endif
+#if CONFIG_IDF_TARGET_ESP32S3
+#include "usb_joystick.h"
+#endif
 
 #ifndef CONFIG_ESP_SDR_UART_BAUD
 #define CONFIG_ESP_SDR_UART_BAUD 2000000
@@ -114,6 +117,9 @@ static int read_port(burst_serial_port_t port, void *buffer, size_t size) {
         return 0;
 #endif
     }
+#if CONFIG_IDF_TARGET_ESP32S3
+    if (usb_joy_on) return usb_joy_read(buffer, size);
+#endif
 #if SOC_USB_SERIAL_JTAG_SUPPORTED
     return usb_serial_jtag_ll_read_rxfifo(buffer, size > 64 ? 64 : size);
 #elif CONFIG_IDF_TARGET_ESP32S2
@@ -189,6 +195,10 @@ size_t burst_serial_try_send(const void *data, size_t size) {
         int sent = 0;
         if (active_port == BURST_SERIAL_UART) {
             sent = uart_tx_chars(UART_NUM_0, (const char *)p + done, size - done > 128 ? 128 : size - done);
+#if CONFIG_IDF_TARGET_ESP32S3
+        } else if (usb_joy_on) {
+            sent = usb_joy_write(p + done, size - done);
+#endif
         } else {
 #if SOC_USB_SERIAL_JTAG_SUPPORTED
             if (!usb_serial_jtag_ll_txfifo_writable()) break;
@@ -215,6 +225,11 @@ bool IRAM_ATTR burst_serial_send(const void *data, size_t size) {
             sent = uart_tx_chars(UART_NUM_0, (const char *)p, size > 128 ? 128 : size);
             if (sent < 0) return false;
             if (!sent) vTaskDelay(1);
+#if CONFIG_IDF_TARGET_ESP32S3
+        } else if (usb_joy_on) {
+            sent = usb_joy_write(p, size);
+            if (!sent) vTaskDelay(1);
+#endif
         } else {
 #if SOC_USB_SERIAL_JTAG_SUPPORTED
             if (!usb_serial_jtag_ll_txfifo_writable()) continue;
@@ -232,6 +247,9 @@ bool IRAM_ATTR burst_serial_send(const void *data, size_t size) {
         p += sent;
         size -= sent;
     }
+#if CONFIG_IDF_TARGET_ESP32S3
+    if (usb_joy_on) return true; /* TinyUSB ends the transfer itself */
+#endif
 #if SOC_USB_SERIAL_JTAG_SUPPORTED
     if (active_port == BURST_SERIAL_USB && original && original % 64 == 0) {
         while (!usb_serial_jtag_ll_txfifo_writable())

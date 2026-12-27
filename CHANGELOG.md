@@ -3,6 +3,10 @@
 Versions are `v0.x.y`: experimental, anything may still change (y: a small fix). Each one is a [release](https://github.com/villimikko/esp32-s3-elrs-receiver/releases) with
 its source. The chips have separate folders; a version says which of them it changes. Numbers were measured indoors on one board unless stated otherwise.
 
+## Not released yet
+
+- **ESP32-S3: USB joystick.** `TXJOY 1` makes the board a joystick and a serial port at once, off as delivered. See the [README](README.md#usb-joystick-esp32-s3).
+
 ## v0.3.2 (24 December 2026): the ESP32-S3 no longer loses 7 % of the packets
 
 Only a build setting of the ESP32-S3 changes. Tested on the bench only.

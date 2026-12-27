@@ -9,6 +9,7 @@
 #include "outputs.h"
 #include "receiver_menu.h"
 #include "hott.h"
+#include "joystick_report.h"
 enum { SER_CRSF, SER_CRSF_INV, SER_SBUS, SER_SBUS_INV, SER_SUMD, SER_DJI, SER_HOTT, SER_MAVLINK, SER_DISPLAYPORT, SER_GPS, SER_OFF=255 };       // numbers as in ELRS
 #define SER_PORT UART_NUM_1
 enum { SER_TX=43, SER_RX=44, MAV_BUF=1024, TLM_SLOTS=8 };
@@ -141,8 +142,30 @@ static uint16_t wifi_after=60; static bool usb_used, wifi_test;       // wifi_af
 static void ser_auto_wifi(uint32_t now) {
     static bool heard, begun; static uint32_t from; if (!begun) { begun=true; from=now; }
     if (out_seen || combo.rx.match_count) heard=true;
+    if (usb_joy_connected() && !wifi_test) { from=now; return; }       // a computer uses the joystick: the page would take it away
     if (!wifi_after || bind_run || (!wifi_test && (heard || usb_used)) || now-from<wifi_after*1000u) return;
     ELRS_REPLY("TXS no transmitter heard: Wi-Fi page\n"); elrs_set_setup_flag(1); vTaskDelay(pdMS_TO_TICKS(20)); esp_restart();
+}
+// USB joystick (usb_joystick.c): with every packet, and once more when the link is lost. Nothing before the first packet.
+static void joy_run(void) {
+    static unsigned seen; static bool was_lost=true, waiting; const bool lost=out_lost; const unsigned now=ser_packets;
+    if (!usb_joy_on || !out_seen) return;
+    if (now!=seen || lost!=was_lost) { seen=now; was_lost=lost; waiting=true; }
+    if (!waiting && usb_joy_known()) return;
+    uint16_t ch[CHANNELS]; portENTER_CRITICAL(&dual.mux); memcpy(ch,chan,sizeof ch); portEXIT_CRITICAL(&dual.mux);
+    const joy_report_t r=joy_report(ch,lost); waiting=!usb_joy_send(&r);
+}
+// TXJOY 1/0: USB as serial port and joystick, or only the serial port; stored, restarts. TXJOY? | TXBOOT: to the boot loader, for flashing
+static bool joy_command(const char *l) {
+    int v; const bool on=sscanf(l,"TXJOY %d",&v)==1, boot=!strcmp(l,"TXBOOT");
+    if (!strcmp(l,"TXJOY?")) { char h[200]; usb_joy_text(h,sizeof h); ELRS_REPLY("%s",h); return true; }
+    if (!on && !boot) return false;
+    if (on && v!=0 && v!=1) { ELRS_REPLY("TXERR args\n"); return true; }
+    if (chan_armed && !out_lost) { ELRS_REPLY("TXERR armed\n"); return true; }        // a restart stops the outputs
+    if (on && !usb_joy_store(v)) { ELRS_REPLY("TXERR nvs\n"); return true; }
+    ELRS_REPLY(on ? "TXOK saved, restarting\n" : "TXOK boot loader\n"); vTaskDelay(pdMS_TO_TICKS(100));
+    if (boot) usb_joy_bootloader();
+    esp_restart();
 }
 static void ser_run(void *arg) {
     (void)arg; static crsf_stream_t in; unsigned seen=0; uint32_t t_rc=0, t_link=0; bool ever=false;
@@ -151,6 +174,7 @@ static void ser_run(void *arg) {
         if (ser_again) { ser_again=false; ser_configure(); in.n=0; }
         ser_uplink(); ser_button_led(out_clock()); ser_auto_wifi(out_clock());
         if (bind_at && (int32_t)(out_clock()-bind_at)>=0) { ELRS_REPLY("TXS going to bind mode\n"); vTaskDelay(20); bind_start(); }
+        joy_run();
         if (!ser_open) continue;
         ser_receive(&in);
         const uint32_t now=out_clock(); const bool lost=out_lost, fresh=ser_packets!=seen; uint8_t f[80]; int n=0; uint16_t ch[16]; const link_info_t l=ser_link;

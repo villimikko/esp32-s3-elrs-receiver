@@ -3,7 +3,7 @@
 import glob, re, serial, sys, time
 def open_s3():
     s = serial.Serial(port=None, baudrate=115200, timeout=.2); s.dtr = True; s.rts = True   # any other order resets the S3
-    s.port = glob.glob("/dev/serial/by-id/*Espressif_USB_JTAG*")[0]; s.open(); return s
+    s.port = (glob.glob("/dev/serial/by-id/*Espressif_USB_JTAG*")+glob.glob("/dev/serial/by-id/*ELRS_receiver*"))[0]; s.open(); return s
 def ask(s, c, wait=3):
     s.reset_input_buffer(); s.write((c+"\n").encode()); b = b""; t = time.time()
     while time.time()-t < wait:
