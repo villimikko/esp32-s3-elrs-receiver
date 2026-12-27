@@ -1,0 +1,6 @@
+# Only the ESP32-S3's USB joystick (targets/esp32s3/usb_joystick.c) needs a component from outside.
+dependencies:
+  espressif/tinyusb:
+    version: "0.21.0~2"
+    rules:
+      - if: "target in [esp32s3]"

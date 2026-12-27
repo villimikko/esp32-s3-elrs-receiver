@@ -258,6 +258,20 @@ The same settings, servo outputs, team race and binding are in the radio's ELRS 
 If no transmitter is heard for 60 seconds after power-on (as ELRS does), the Wi-Fi page opens by itself (`TXSERWIFI seconds`, 0: never); not after a link has been there.
 BOOT button: 1 to 4 s bind mode, longer: Wi-Fi page for the binding phrase and, with `partitions_ota.csv`, program updates. Not yet tried: a flight controller, real servos, a real bind packet, an update from a phone.
 
+### USB joystick (ESP32-S3)
+
+`TXJOY 1` makes the board appear as a **joystick and a serial port** at the same time, for example for a simulator. It is stored and restarts the board; `TXJOY 0` goes back to the serial port only
+(as delivered). The serial port takes the same commands as before, but the computer sees a new device, so it gets **another port name** (another COM number on Windows).
+
+- Channels 1 to 8 are the axes X, Y, Z, Rx, Ry, Rz and two sliders (0 to 2047), channels 9 to 16 the buttons 1 to 8.
+- When the link is lost: sticks to the middle, channel 3 (throttle) and channel 5 (arm) down, the others stay.
+- `TXJOY?` shows the state and the values.
+- **Flashing** with the joystick on: send `TXBOOT` (or open and close the port at 1200 baud). The board then waits in its boot loader under its usual port name; flash it there as always.
+  Holding BOOT while plugging in also works. `idf.py flash` cannot restart the board by itself through the joystick's port.
+- The Wi-Fi page always uses the usual port, so the joystick is gone while it is open. It does not open by itself while a computer is connected to the joystick; `SETUP` or the BOOT button still open it.
+
+The first build downloads [TinyUSB](https://github.com/hathach/tinyusb) (MIT) with ESP-IDF's component manager.
+
 ## Safety and law
 
 - **Transmitting (`TXON`) is your responsibility.** Raw IQ playback is outside the radio's documented operating modes;

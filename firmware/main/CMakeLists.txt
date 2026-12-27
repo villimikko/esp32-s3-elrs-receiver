@@ -51,6 +51,9 @@ if(IDF_TARGET STREQUAL "esp32s3")
     list(APPEND sources "${target_dir}/s3_fft_rnd.S" "${target_dir}/s3_unpack.S" "${target_dir}/s3_firdot.S" "${target_dir}/s3_blank.S" "${target_dir}/s3_fast_ddc.S" "${target_dir}/s3_fine.S")
     # SPEC-mode FFT; pinned submodule, the component manager stays disabled.
     list(APPEND dependencies esp-dsp app_update esp_app_format esp_bootloader_format)
+    list(APPEND sources "${target_dir}/usb_joystick.c")
+    list(APPEND target_includes "targets/esp32")
+    list(APPEND dependencies espressif__tinyusb)
     list(APPEND fragments "${target_dir}/linker.lf")
     list(APPEND probes SAMPLE_RATE_PROBE FILTER_REGISTER_PROBE S3_RF_PROBE)
 elseif(IDF_TARGET STREQUAL "esp32c5" OR IDF_TARGET STREQUAL "esp32c6" OR IDF_TARGET STREQUAL "esp32c61")
@@ -74,6 +77,11 @@ idf_component_register(SRCS "${receiver}" ${sources}
     LDFRAGMENTS ${fragments}
     PRIV_INCLUDE_DIRS "common" ${target_includes} "diagnostics"
     REQUIRES ${dependencies} esp_driver_gptimer)
+
+if(IDF_TARGET STREQUAL "esp32s3")   # TinyUSB reads our tusb_config.h
+    idf_component_get_property(tinyusb_lib espressif__tinyusb COMPONENT_LIB)
+    target_include_directories(${tinyusb_lib} PUBLIC "${CMAKE_CURRENT_LIST_DIR}/${target_dir}")
+endif()
 
 # Regenerate at build time (not only CMake configure time). The embedded record
 # is also the artifact exporter's source of revision and UTC build time.

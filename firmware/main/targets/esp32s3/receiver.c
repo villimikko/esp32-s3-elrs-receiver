@@ -27,6 +27,7 @@
 #include "rx_lo.h"
 #include "esp_rom_sys.h"
 #include "ring_capture.h"
+#include "usb_joystick.h"
 /* The continuous spectrum and I/Q modes need all three banks and core 1 for themselves; the ELRS decoder uses both. They are not in this build:
  * ring_capture.c and s3_core1.S would take 41 KB of DRAM, 4.6 KB of IRAM and 11 KB of heap. Only the bank addresses are used here. */
 
@@ -277,8 +278,8 @@ static void elrs_replyf(const char *fmt, ...) {
 #include "hal/usb_serial_jtag_ll.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_heap_caps_init.h"
-/* after boot burst_serial reads the USB Serial/JTAG FIFO directly */
-#define ELRS_SERIAL_PENDING() (usb_serial_jtag_ll_rxfifo_data_available() > 0)
+/* after boot burst_serial reads the USB Serial/JTAG FIFO directly, or TinyUSB's with TXJOY 1 */
+#define ELRS_SERIAL_PENDING() (usb_joy_on ? usb_joy_available() > 0 : usb_serial_jtag_ll_rxfifo_data_available() > 0)
 /* setup mode runs before that, with the USB driver installed */
 static inline bool elrs_s3_setup_pending(void) { uint8_t b; return usb_serial_jtag_read_bytes(&b, 1, 0) > 0; }
 #define ELRS_SETUP_PENDING() elrs_s3_setup_pending()
@@ -384,6 +385,7 @@ static bool ring_command(const char *line) {
 #include "burst_commands.h"
 
 static void handle_command(char *line) {
+    if (joy_command(line)) return;
     if (combo_command(line)) return;
     if (burst_version_command(line)) return;
     if (burst_gpio_command(line)) return;
@@ -456,6 +458,10 @@ void app_main(void) {
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb));
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     (void)elrs_setup_check; if (elrs_take_setup_flag()) elrs_setup_run();       // Wi-Fi page (long press, SETUP, or from the radio): borrows the receiver's memory, restarts afterwards
+    if (usb_joy_wanted()) {        // the setup page keeps the Serial/JTAG unit
+        ESP_ERROR_CHECK(usb_serial_jtag_driver_uninstall());
+        usb_joy_start();
+    }
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
@@ -468,8 +474,10 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_wifi_set_promiscuous(false));       // set up once with it; from here on nobody uses Wi-Fi packets, and handling them makes heat
     esp_log_level_set("*", ESP_LOG_NONE);
     /* USB may be unplugged when the host uses the UART bridge. */
-    (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
-    ESP_ERROR_CHECK(usb_serial_jtag_driver_uninstall());
+    if (!usb_joy_on) {
+        (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
+        ESP_ERROR_CHECK(usb_serial_jtag_driver_uninstall());
+    }
     burst_serial_init();
     elrs_lora_fft_init();
     {

@@ -37,6 +37,7 @@ static __attribute__((noinline)) void clean_poll(void) {
     if ((!strncmp(l,"BIND",4) || !strcmp(l,"SETUP")) && elrs_setup_command(l)) return;   /* BIND <phrase> | BIND? | BIND - while the link runs */
     if (!strncmp(l,"TXOUT",5) && out_command(l)) return;
     if (!strncmp(l,"TXSER",5) && ser_command(l)) return;
+    if (joy_command(l)) return;
     clean_tune_t t=tune;
     t.gsel=0;
     if (!strcmp(l,"TXOFF")) { tune.on=0; ELRS_REPLY("TXOK off\n"); return; }
