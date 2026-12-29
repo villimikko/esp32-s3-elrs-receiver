@@ -3,6 +3,14 @@
 Versions are `v0.x.y`: experimental, anything may still change (y: a small fix). Each one is a [release](https://github.com/villimikko/esp32-s3-elrs-receiver/releases) with
 its source. The chips have separate folders; a version says which of them it changes. Numbers were measured indoors on one board unless stated otherwise.
 
+## v0.3.3 (29 December 2026): a wrong packet can no longer arm the ESP32-S3
+
+Only the ESP32-S3 changes. The fault is also in v0.3.2: **update the ESP32-S3 if you use its outputs or serial port.** Still an experiment, not for flight or vehicles.
+
+- **ESP32-S3: one wrong packet could switch arm on and move the outputs, until the next good packet.** Now and then a damaged packet passes the 14 bit checksum. [Cachaza](https://github.com/Cachaza/esp32-s3-elrs-tx/blob/main/docs/incident.md)
+  saw it once: arm on and throttle up for about 4 ms. A change of the arm switch or a jump of the sticks now counts only when the next packet says the same, as on the classic ESP32 already. It comes one packet
+  later for that; at 50 Hz with telemetry 1:2 a very fast stick can wait up to 6 packets (0.24 s). Wrong values on channels 9 to 16 in the 16 channel mode are not caught. That packet is now one of the PC tests.
+
 ## v0.3.2 (24 December 2026): the ESP32-S3 no longer loses 7 % of the packets
 
 Only a build setting of the ESP32-S3 changes. Tested on the bench only.
